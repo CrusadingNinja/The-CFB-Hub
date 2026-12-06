@@ -4731,3 +4731,487 @@ body.watch-is-dragging .watch-player-iframe,
     justify-content: flex-start;
   }
 }
+
+/* ==================== PLAYOFFS VISUAL BRACKET ==================== */
+
+.playoffs-controls-card {
+  margin-bottom: 14px;
+  padding: 16px 18px;
+}
+
+.playoffs-round-jumps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 12px;
+}
+
+.playoffs-pending-banner,
+.playoffs-champion-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 14px;
+  padding: 14px 18px;
+  margin-bottom: 14px;
+}
+
+.playoffs-pending-banner {
+  background: color-mix(in srgb, var(--md-sys-color-primary-container) 34%, var(--md-sys-color-surface-container-low));
+  border-color: color-mix(in srgb, var(--md-sys-color-primary) 35%, var(--md-sys-color-outline-variant));
+}
+
+.playoffs-pending-left,
+.playoffs-champion-left {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex: 1 1 380px;
+  min-width: 0;
+}
+
+.playoffs-pending-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.playoffs-champion-banner {
+  background: linear-gradient(
+    135deg,
+    color-mix(in srgb, var(--md-sys-color-primary-container) 62%, var(--md-sys-color-surface-container-lowest)),
+    var(--md-sys-color-surface-container-lowest)
+  );
+  border-color: var(--md-sys-color-primary);
+}
+
+.playoffs-trophy-badge {
+  width: 46px;
+  height: 46px;
+  border-radius: 14px;
+  background: var(--md-sys-color-primary);
+  color: var(--md-sys-color-on-primary);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+}
+
+.playoffs-champ-kicker {
+  display: block;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  color: var(--md-sys-color-primary);
+}
+
+.playoffs-champ-title {
+  margin: 2px 0;
+  font-family: var(--md-sys-typescale-brand-font);
+  font-size: 20px;
+  font-weight: 800;
+}
+
+.playoffs-bracket-shell {
+  padding: 16px;
+  margin-bottom: 14px;
+  transition: opacity 150ms ease;
+}
+
+.playoffs-bracket-shell.is-loading {
+  opacity: 0.65;
+  pointer-events: none;
+}
+
+.playoffs-bracket-scroll {
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding-bottom: 6px;
+  scrollbar-width: thin;
+}
+
+.playoffs-bracket-tree {
+  min-width: 1048px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+.bracket-round-headers {
+  display: grid;
+  grid-template-columns: repeat(3, 240px) 244px;
+  gap: 28px;
+  padding: 0 2px;
+}
+
+.bracket-round-hdr {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 12px;
+  border-radius: 10px;
+  background: var(--md-sys-color-surface-container-low);
+  border: 1px solid var(--md-sys-color-outline-variant);
+}
+
+.bracket-round-hdr span {
+  font-family: var(--md-sys-typescale-brand-font);
+  font-size: 13px;
+  font-weight: 800;
+  color: var(--md-sys-color-on-surface);
+}
+
+.bracket-round-hdr small {
+  font-size: 11px;
+  color: var(--md-sys-color-on-surface-variant);
+}
+
+.bracket-tree-body {
+  display: flex;
+  align-items: stretch;
+  gap: 28px;
+  position: relative;
+}
+
+.bracket-connectors-svg {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 1;
+  overflow: visible;
+}
+
+.bracket-connector-path {
+  fill: none;
+  stroke: var(--md-sys-color-outline-variant);
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.bracket-connector-path.is-decided {
+  stroke: color-mix(in srgb, var(--md-sys-color-primary) 58%, var(--md-sys-color-outline-variant));
+}
+
+.bracket-connector-dot {
+  fill: var(--md-sys-color-outline);
+}
+
+.bracket-connector-dot.is-decided {
+  fill: var(--md-sys-color-primary);
+}
+
+.bracket-halves-col {
+  display: flex;
+  flex-direction: column;
+  gap: 28px;
+  position: relative;
+}
+
+.bracket-half-row {
+  display: flex;
+  align-items: center;
+  gap: 28px;
+  position: relative;
+}
+
+.bracket-quadrants-pair {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  position: relative;
+}
+
+.bracket-match-row {
+  display: flex;
+  align-items: center;
+  gap: 28px;
+  position: relative;
+}
+
+.bracket-slot {
+  width: 240px;
+  position: relative;
+  z-index: 2;
+}
+
+.bracket-slot-champ {
+  width: 244px;
+}
+
+.bracket-champ-col {
+  display: flex;
+  align-items: center;
+  position: relative;
+  z-index: 2;
+}
+
+.bracket-game-card {
+  padding: 10px 11px;
+  border-radius: 14px;
+  border: 1px solid var(--md-sys-color-outline-variant);
+  background: var(--md-sys-color-surface-container-lowest);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  transition: transform 140ms ease, border-color 140ms ease, box-shadow 140ms ease, opacity 140ms ease;
+}
+
+.bracket-game-card.is-clickable {
+  cursor: pointer;
+}
+
+.bracket-game-card.is-clickable:hover,
+.bracket-game-card.is-clickable:focus-visible {
+  border-color: var(--md-sys-color-primary);
+  box-shadow: var(--md-elevation-2);
+  transform: translateY(-1px);
+  outline: none;
+}
+
+.bracket-game-card.is-live {
+  border-color: var(--md-ext-live);
+}
+
+.bracket-game-card.is-championship {
+  border-color: color-mix(in srgb, var(--md-sys-color-primary) 55%, var(--md-sys-color-outline-variant));
+  box-shadow: var(--md-elevation-1);
+}
+
+.bracket-game-card.is-search-match {
+  border-color: var(--md-sys-color-primary);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--md-sys-color-primary) 30%, transparent);
+}
+
+.bracket-game-card.is-search-dimmed {
+  opacity: 0.35;
+}
+
+.bracket-card-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.bracket-bowl-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.bracket-bowl-name {
+  font-size: 11px;
+  font-weight: 800;
+  color: var(--md-sys-color-primary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.bracket-when-line {
+  font-size: 11px;
+  color: var(--md-sys-color-on-surface-variant);
+}
+
+.bracket-when-line.is-live {
+  color: var(--md-ext-live);
+  font-weight: 700;
+}
+
+.bracket-card-teams {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.bracket-team-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 7px;
+  border-radius: 9px;
+  background: var(--md-sys-color-surface-container-low);
+}
+
+.bracket-team-row.is-winner {
+  background: color-mix(in srgb, var(--md-sys-color-primary-container) 45%, var(--md-sys-color-surface-container-low));
+}
+
+.bracket-team-row.is-eliminated {
+  opacity: 0.65;
+}
+
+.bracket-team-left {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+}
+
+.bracket-seed-pill {
+  min-width: 20px;
+  height: 20px;
+  padding: 0 4px;
+  border-radius: 6px;
+  background: var(--md-sys-color-surface-container-highest);
+  color: var(--md-sys-color-on-surface-variant);
+  font-size: 11px;
+  font-weight: 800;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+}
+
+.bracket-seed-pill.top-4 {
+  background: var(--md-sys-color-primary);
+  color: var(--md-sys-color-on-primary);
+}
+
+.bracket-tbd-emblem {
+  width: 22px;
+  height: 22px;
+  border-radius: 999px;
+  background: var(--md-sys-color-surface-container-high);
+  color: var(--md-sys-color-on-surface-variant);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+}
+
+.bracket-team-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.bracket-team-name {
+  font-size: 13px;
+  font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.bracket-team-record {
+  font-size: 10px;
+  color: var(--md-sys-color-on-surface-variant);
+}
+
+.bracket-team-right {
+  flex: 0 0 auto;
+}
+
+.bracket-team-score {
+  font-size: 13px;
+  font-weight: 800;
+}
+
+.bracket-team-row.is-winner .bracket-team-score {
+  color: var(--md-sys-color-primary);
+}
+
+.bracket-card-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding-top: 2px;
+  border-top: 1px solid color-mix(in srgb, var(--md-sys-color-outline-variant) 55%, transparent);
+}
+
+.bracket-venue-text {
+  font-size: 10px;
+  color: var(--md-sys-color-on-surface-variant);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  min-width: 0;
+}
+
+.bracket-card-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 0 auto;
+}
+
+.bracket-watch-btn {
+  padding: 2px 7px;
+  font-size: 10px;
+}
+
+.bracket-gc-hint {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 10px;
+  font-weight: 700;
+  color: var(--md-sys-color-primary);
+}
+
+.playoffs-field-card {
+  padding: 16px 18px;
+}
+
+.playoffs-field-header {
+  margin-bottom: 12px;
+}
+
+.playoffs-field-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(195px, 1fr));
+  gap: 10px;
+}
+
+.playoffs-seed-tile {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 10px;
+  border-radius: 12px;
+  border: 1px solid var(--md-sys-color-outline-variant);
+  background: var(--md-sys-color-surface-container-low);
+  cursor: pointer;
+  transition: border-color 140ms ease, transform 140ms ease;
+}
+
+.playoffs-seed-tile:hover {
+  border-color: var(--md-sys-color-primary);
+  transform: translateY(-1px);
+}
+
+.playoffs-seed-tile.champion {
+  border-color: var(--md-sys-color-primary);
+  background: color-mix(in srgb, var(--md-sys-color-primary-container) 36%, var(--md-sys-color-surface-container-low));
+}
+
+.playoffs-seed-tile.eliminated {
+  opacity: 0.7;
+}
+
+.playoffs-seed-tile-meta {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.playoffs-seed-tile-name {
+  font-size: 13px;
+  font-weight: 700;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.playoffs-seed-tile-sub {
+  font-size: 11px;
+  color: var(--md-sys-color-on-surface-variant);
+}

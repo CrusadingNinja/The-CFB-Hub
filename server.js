@@ -29,6 +29,10 @@ const STRMFREE_CACHE_KEY = 'strmfree:streams';
 const STRMFREE_CACHE_TTL_MS = 30 * 1000;
 const STRMFREE_MIRROR_HOSTS = new Set(['strmfree.pk', 'strmfree.st', 'streamfree.top']);
 
+const ESPN_BRACKET_URL = 'https://www.espn.com/college-football/playoff-bracket';
+const PLAYOFF_BRACKET_CACHE_KEY = 'espn:playoff-bracket';
+const PLAYOFF_BRACKET_CACHE_TTL_MS = 60 * 1000;
+
 const BROWSER_USER_AGENT =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
 
@@ -1687,6 +1691,10 @@ function handleServerRequest(req, res) {
     handleCfpG6SelectionProxy(reqUrl, res);
     return;
   }
+  if (reqUrl.pathname === '/api/playoff-bracket') {
+    handlePlayoffBracketProxy(reqUrl, res);
+    return;
+  }
   if (reqUrl.pathname === '/api/ppv/streams') {
     handlePpvProxy(reqUrl, res);
     return;
@@ -2076,6 +2084,137 @@ function handleCfpG6SelectionProxy(reqUrl, res) {
   });
 }
 
+// ==================== ESPN PLAYOFF BRACKET METADATA PROXY ====================
+
+function mapBracketCompetitor(raw) {
+  if (!raw || typeof raw !== 'object') return null;
+  const seedNum = raw.seed !== undefined && raw.seed !== null ? Number(raw.seed) : null;
+  return {
+    id: raw.id !== undefined && raw.id !== null ? String(raw.id) : '0',
+    abbreviation: raw.abbreviation ? String(raw.abbreviation) : 'TBD',
+    name: raw.name ? String(raw.name) : 'TBD',
+    seed: Number.isFinite(seedNum) && seedNum > 0 ? seedNum : null,
+    isTBD: Boolean(raw.isTBD),
+    winner: Boolean(raw.winner),
+    score: raw.score !== undefined && raw.score !== null ? String(raw.score) : ''
+  };
+}
+
+function extractEspnBracketFromHtml(html) {
+  const empty = { available: false, season: null, activeRound: null, name: '', rounds: [], matchups: [] };
+  const rawHtml = String(html || '');
+  const marker = "window['__espnfitt__']=";
+  const startIdx = rawHtml.indexOf(marker);
+  if (startIdx === -1) return empty;
+  const jsonStart = startIdx + marker.length;
+  const endMarker = ';</script>';
+  const endIdx = rawHtml.indexOf(endMarker, jsonStart);
+  if (endIdx === -1) return empty;
+
+  let parsed;
+  try {
+    parsed = JSON.parse(rawHtml.slice(jsonStart, endIdx));
+  } catch (err) {
+    return empty;
+  }
+
+  const bracket = parsed && parsed.page && parsed.page.content && parsed.page.content.bracket;
+  if (!bracket || typeof bracket !== 'object' || !Array.isArray(bracket.matchups)) {
+    return empty;
+  }
+
+  const rounds = (Array.isArray(bracket.rounds) ? bracket.rounds : []).map(function (r) {
+    return {
+      id: Number(r && r.id) || 0,
+      labelPrimary: String((r && r.labelPrimary) || ''),
+      numMatchups: Number(r && r.numMatchups) || 0,
+      start: String((r && r.start) || ''),
+      end: String((r && r.end) || '')
+    };
+  });
+
+  const matchups = bracket.matchups.map(function (m) {
+    return {
+      id: m && m.id ? String(m.id) : '',
+      roundId: Number(m && m.roundId) || 0,
+      bracketLocation: Number(m && m.bracketLocation) || 0,
+      matchupId: m && m.matchupId ? String(m.matchupId) : '',
+      bye: Boolean(m && m.bye),
+      location: String((m && m.location) || ''),
+      date: String((m && m.date) || ''),
+      timeValid: m && m.timeValid !== undefined ? Boolean(m.timeValid) : true,
+      statusState: String((m && m.statusState) || 'pre'),
+      statusDesc: String((m && m.statusDesc) || ''),
+      statusDetail: String((m && m.statusDetail) || ''),
+      broadcasts: Array.isArray(m && m.broadcasts) ? m.broadcasts.map(String) : [],
+      competitorOne: mapBracketCompetitor(m && m.competitorOne),
+      competitorTwo: mapBracketCompetitor(m && m.competitorTwo)
+    };
+  });
+
+  return {
+    available: matchups.length > 0,
+    season: bracket.season ? Number(bracket.season) : null,
+    activeRound: bracket.activeRound ? Number(bracket.activeRound) : 1,
+    name: String(bracket.name || 'College Football Playoff Bracket'),
+    rounds: rounds,
+    matchups: matchups
+  };
+}
+
+function handlePlayoffBracketProxy(reqUrl, res) {
+  const parsedQuery = reqUrl.query || {};
+  const force = parsedQuery.force === '1';
+  const cached = proxyCache.get(PLAYOFF_BRACKET_CACHE_KEY);
+  if (!force && cached && cached.expiresAt > Date.now()) {
+    res.writeHead(200, {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Access-Control-Allow-Origin': '*',
+      'X-Proxy-Cache': 'HIT',
+      'Cache-Control': 'no-cache'
+    });
+    res.end(cached.body);
+    return;
+  }
+
+  fetchHttpText(
+    ESPN_BRACKET_URL,
+    {
+      'User-Agent': 'CFB-Tracker/1.0',
+      'Accept': 'text/html',
+      'Accept-Encoding': 'gzip, deflate'
+    },
+    10000
+  )
+    .then(function (resp) {
+      const payloadObj =
+        resp && resp.statusCode >= 200 && resp.statusCode < 300 && resp.body
+          ? extractEspnBracketFromHtml(resp.body)
+          : { available: false, season: null, activeRound: null, name: '', rounds: [], matchups: [] };
+      const body = JSON.stringify(payloadObj);
+      if (payloadObj.available) {
+        pruneCacheIfNeeded();
+        proxyCache.set(PLAYOFF_BRACKET_CACHE_KEY, {
+          statusCode: 200,
+          body: body,
+          expiresAt: Date.now() + PLAYOFF_BRACKET_CACHE_TTL_MS
+        });
+      }
+      res.writeHead(200, {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Access-Control-Allow-Origin': '*',
+        'X-Proxy-Cache': 'MISS',
+        'Cache-Control': 'no-cache'
+      });
+      res.end(body);
+    })
+    .catch(function () {
+      if (!res.headersSent) {
+        sendJson(res, 200, { available: false, season: null, activeRound: null, name: '', rounds: [], matchups: [] });
+      }
+    });
+}
+
 module.exports = {
   server: server,
   handleServerRequest: handleServerRequest,
@@ -2083,5 +2222,6 @@ module.exports = {
   extractCfpArticlePlainText: extractCfpArticlePlainText,
   parseCommitteeG6SelectionFromText: parseCommitteeG6SelectionFromText,
   parseEasternLocalTimestamp: parseEasternLocalTimestamp,
-  normalizeTimStreamsList: normalizeTimStreamsList
+  normalizeTimStreamsList: normalizeTimStreamsList,
+  extractEspnBracketFromHtml: extractEspnBracketFromHtml
 };

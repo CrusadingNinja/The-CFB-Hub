@@ -2223,3 +2223,525 @@ export async function getSeasonResultsGraph({ season = null, force = false } = {
   });
   return data;
 }
+
+// ==================== COLLEGE FOOTBALL PLAYOFF BRACKET ====================
+
+function isRealPlayoffTeam(team) {
+  if (!team) return false;
+  const id = String(team.id || '').trim();
+  const abbr = String(team.abbreviation || '').trim().toUpperCase();
+  return Boolean(id && id !== '0' && !/^-\d+$/.test(id) && abbr !== 'TBD' && abbr !== '');
+}
+
+function cleanPlayoffBowlName(rawHeadline, fallbackLabel) {
+  let label = String(rawHeadline || '').trim();
+  if (!label) return fallbackLabel;
+  if (/National Championship/i.test(label)) {
+    return 'CFP National Championship';
+  }
+  const atMatch = label.match(/(?:Quarterfinal|Semifinal)\s+at\s+(?:the\s+)?(.+?)(?:\s*-\s*Rescheduled.*)?$/i);
+  if (atMatch && atMatch[1]) {
+    return atMatch[1].trim();
+  }
+  if (/First Round/i.test(label)) {
+    return 'CFP First Round';
+  }
+  return label
+    .replace(/^College Football Playoff\s*/i, '')
+    .trim() || fallbackLabel;
+}
+
+function getGameTeamIds(ev) {
+  const ids = new Set();
+  if (ev && isRealPlayoffTeam(ev.home)) ids.add(String(ev.home.id));
+  if (ev && isRealPlayoffTeam(ev.away)) ids.add(String(ev.away.id));
+  return ids;
+}
+
+function makeBracketTeamSlot(rawTeam, fallbackSeed, placeholderLabel, isWinner, isLoser) {
+  const isReal = isRealPlayoffTeam(rawTeam);
+  const seed = rawTeam?.rank || fallbackSeed || null;
+  return {
+    isTBD: !isReal,
+    id: isReal ? String(rawTeam.id) : '',
+    seed,
+    displayName: isReal ? rawTeam.displayName : placeholderLabel,
+    shortName: isReal ? rawTeam.shortName : placeholderLabel,
+    abbreviation: isReal ? rawTeam.abbreviation : seed ? `#${seed}` : 'TBD',
+    logo: isReal ? rawTeam.logo : '',
+    logoDark: isReal ? rawTeam.logoDark : '',
+    color: isReal ? rawTeam.color : null,
+    overallRecord: isReal ? rawTeam.overallRecord || '' : '',
+    score: isReal ? String(rawTeam.score ?? '') : '',
+    winner: Boolean(isReal && isWinner),
+    eliminated: Boolean(isReal && isLoser)
+  };
+}
+
+function buildBracketGameNode({
+  slotKey,
+  roundKey,
+  roundLabel,
+  event,
+  metaMatchup = null,
+  topSeedHint = null,
+  bottomSeedHint = null,
+  topPlaceholder = 'TBD',
+  bottomPlaceholder = 'TBD',
+  topPreferenceIds = null,
+  bottomPreferenceIds = null
+}) {
+  if (!event) {
+    return {
+      slotKey,
+      roundKey,
+      roundLabel,
+      bowlName: roundLabel,
+      event: null,
+      eventId: '',
+      state: 'pre',
+      completed: false,
+      date: '',
+      timeValid: false,
+      flexTimeSlot: '',
+      broadcast: '',
+      venueLabel: '',
+      topTeam: makeBracketTeamSlot(null, topSeedHint, topPlaceholder, false, false),
+      bottomTeam: makeBracketTeamSlot(null, bottomSeedHint, bottomPlaceholder, false, false)
+    };
+  }
+
+  const rawTeams = [event.home, event.away].filter(Boolean);
+  let topRaw = event.home || rawTeams[0] || null;
+  let bottomRaw = event.away || rawTeams[1] || null;
+
+  const homeIsReal = isRealPlayoffTeam(event.home);
+  const awayIsReal = isRealPlayoffTeam(event.away);
+  if (homeIsReal && awayIsReal) {
+    const prefTopHit = (t) =>
+      topPreferenceIds && isRealPlayoffTeam(t) && topPreferenceIds.has(String(t.id));
+    const prefBottomHit = (t) =>
+      bottomPreferenceIds && isRealPlayoffTeam(t) && bottomPreferenceIds.has(String(t.id));
+
+    if (prefTopHit(event.away) || prefBottomHit(event.home)) {
+      topRaw = event.away;
+      bottomRaw = event.home;
+    } else if (prefTopHit(event.home) || prefBottomHit(event.away)) {
+      topRaw = event.home;
+      bottomRaw = event.away;
+    } else if (
+      Number.isFinite(event.away?.rank) &&
+      Number.isFinite(event.home?.rank) &&
+      event.away.rank < event.home.rank
+    ) {
+      topRaw = event.away;
+      bottomRaw = event.home;
+    }
+  }
+
+  const isPost = event.state === 'post' || event.completed;
+  const topScoreNum = Number(topRaw?.score);
+  const bottomScoreNum = Number(bottomRaw?.score);
+  const hasNumericScores = Number.isFinite(topScoreNum) && Number.isFinite(bottomScoreNum);
+  const topWinner = Boolean(isPost && (topRaw?.winner || (hasNumericScores && topScoreNum > bottomScoreNum)));
+  const bottomWinner = Boolean(isPost && (bottomRaw?.winner || (hasNumericScores && bottomScoreNum > topScoreNum)));
+
+  const venueParts = [event.venue?.name, event.venue?.city, event.venue?.state].filter(Boolean);
+  const metaBroadcasts = Array.isArray(metaMatchup?.broadcasts) ? metaMatchup.broadcasts.join(' / ') : '';
+
+  return {
+    slotKey,
+    roundKey,
+    roundLabel,
+    bowlName: cleanPlayoffBowlName(event.headline || event.name, roundLabel),
+    event,
+    eventId: event.id,
+    state: event.state || 'pre',
+    completed: Boolean(event.completed),
+    statusDetail: event.statusDetail || metaMatchup?.statusDetail || '',
+    date: event.date || metaMatchup?.date || '',
+    timeValid: event.timeValid !== false && metaMatchup?.timeValid !== false,
+    flexTimeSlot: event.flexTimeSlot || '',
+    broadcast: event.broadcast || metaBroadcasts || '',
+    venueLabel: event.venue?.name || metaMatchup?.location || (venueParts[0] || ''),
+    venueLocation: [event.venue?.city, event.venue?.state].filter(Boolean).join(', ') || metaMatchup?.location || '',
+    topTeam: makeBracketTeamSlot(topRaw, topSeedHint, topPlaceholder, topWinner, bottomWinner),
+    bottomTeam: makeBracketTeamSlot(bottomRaw, bottomSeedHint, bottomPlaceholder, bottomWinner, topWinner)
+  };
+}
+
+export function buildCfpBracketModel({ seasonYear, events = [], espnBracketMeta = null } = {}) {
+  const cfpEvents = (Array.isArray(events) ? events : []).filter((ev) => {
+    const text = `${ev?.headline || ''} ${ev?.name || ''}`;
+    return /College Football Playoff|\bCFP\b|National Championship/i.test(text);
+  });
+
+  const metaByEventId = new Map();
+  if (
+    espnBracketMeta &&
+    espnBracketMeta.available &&
+    Array.isArray(espnBracketMeta.matchups) &&
+    (!espnBracketMeta.season || Number(espnBracketMeta.season) === Number(seasonYear))
+  ) {
+    espnBracketMeta.matchups.forEach((m) => {
+      if (m && m.id && !m.bye) {
+        metaByEventId.set(String(m.id), m);
+      }
+    });
+  }
+
+  const firstRoundPool = [];
+  const quarterfinalPool = [];
+  const semifinalPool = [];
+  let champEvent = null;
+
+  cfpEvents.forEach((ev) => {
+    const text = `${ev.headline || ''} ${ev.name || ''}`;
+    const meta = metaByEventId.get(String(ev.id));
+    if (/National Championship/i.test(text) || meta?.roundId === 4) {
+      champEvent = ev;
+    } else if (/Semifinal/i.test(text) || meta?.roundId === 3) {
+      semifinalPool.push(ev);
+    } else if (/Quarterfinal/i.test(text) || meta?.roundId === 2) {
+      quarterfinalPool.push(ev);
+    } else {
+      firstRoundPool.push(ev);
+    }
+  });
+
+  const getEventSeeds = (ev) => {
+    const meta = metaByEventId.get(String(ev.id));
+    const seeds = new Set();
+    [ev.home?.rank, ev.away?.rank, meta?.competitorOne?.seed, meta?.competitorTwo?.seed].forEach((s) => {
+      const n = Number(s);
+      if (Number.isFinite(n) && n >= 1 && n <= 16) seeds.add(n);
+    });
+    return seeds;
+  };
+
+  // Canonical quadrants:
+  // q1: #8 vs #9 -> QF vs #1
+  // q2: #5 vs #12 -> QF vs #4
+  // q3: #7 vs #10 -> QF vs #2
+  // q4: #6 vs #11 -> QF vs #3
+  const frDefs = [
+    { key: 'q1', topSeed: 8, bottomSeed: 9, byeSeed: 1, loc: 3 },
+    { key: 'q2', topSeed: 5, bottomSeed: 12, byeSeed: 4, loc: 1 },
+    { key: 'q3', topSeed: 7, bottomSeed: 10, byeSeed: 2, loc: 7 },
+    { key: 'q4', topSeed: 6, bottomSeed: 11, byeSeed: 3, loc: 5 }
+  ];
+
+  const assignedFr = new Map();
+  const usedFrIds = new Set();
+
+  frDefs.forEach((def) => {
+    const match = firstRoundPool.find((ev) => {
+      if (usedFrIds.has(ev.id)) return false;
+      const seeds = getEventSeeds(ev);
+      if (seeds.has(def.topSeed) || seeds.has(def.bottomSeed)) return true;
+      const meta = metaByEventId.get(String(ev.id));
+      return Boolean(meta && meta.bracketLocation === def.loc);
+    });
+    if (match) {
+      assignedFr.set(def.key, match);
+      usedFrIds.add(match.id);
+    }
+  });
+
+  frDefs.forEach((def) => {
+    if (assignedFr.has(def.key)) return;
+    const next = firstRoundPool.find((ev) => !usedFrIds.has(ev.id));
+    if (next) {
+      assignedFr.set(def.key, next);
+      usedFrIds.add(next.id);
+    }
+  });
+
+  const qfDefs = [
+    { key: 'q1', byeSeed: 1, loc: 2, frLabel: '#8/#9 Winner' },
+    { key: 'q2', byeSeed: 4, loc: 1, frLabel: '#5/#12 Winner' },
+    { key: 'q3', byeSeed: 2, loc: 4, frLabel: '#7/#10 Winner' },
+    { key: 'q4', byeSeed: 3, loc: 3, frLabel: '#6/#11 Winner' }
+  ];
+
+  const assignedQf = new Map();
+  const usedQfIds = new Set();
+
+  qfDefs.forEach((def) => {
+    const frEv = assignedFr.get(def.key);
+    const frIds = getGameTeamIds(frEv);
+    const match = quarterfinalPool.find((ev) => {
+      if (usedQfIds.has(ev.id)) return false;
+      const qfIds = getGameTeamIds(ev);
+      for (const tid of frIds) {
+        if (qfIds.has(tid)) return true;
+      }
+      const seeds = getEventSeeds(ev);
+      if (seeds.has(def.byeSeed)) return true;
+      const meta = metaByEventId.get(String(ev.id));
+      return Boolean(meta && meta.bracketLocation === def.loc);
+    });
+    if (match) {
+      assignedQf.set(def.key, match);
+      usedQfIds.add(match.id);
+    }
+  });
+
+  qfDefs.forEach((def) => {
+    if (assignedQf.has(def.key)) return;
+    const next = quarterfinalPool.find((ev) => !usedQfIds.has(ev.id));
+    if (next) {
+      assignedQf.set(def.key, next);
+      usedQfIds.add(next.id);
+    }
+  });
+
+  const topHalfIds = new Set([...getGameTeamIds(assignedQf.get('q1')), ...getGameTeamIds(assignedQf.get('q2'))]);
+  const bottomHalfIds = new Set([...getGameTeamIds(assignedQf.get('q3')), ...getGameTeamIds(assignedQf.get('q4'))]);
+
+  const assignedSf = new Map();
+  const usedSfIds = new Set();
+
+  semifinalPool.forEach((ev) => {
+    const sfIds = getGameTeamIds(ev);
+    let hitsTop = false;
+    let hitsBottom = false;
+    sfIds.forEach((tid) => {
+      if (topHalfIds.has(tid)) hitsTop = true;
+      if (bottomHalfIds.has(tid)) hitsBottom = true;
+    });
+    if (hitsTop && !assignedSf.has('sf1')) {
+      assignedSf.set('sf1', ev);
+      usedSfIds.add(ev.id);
+    } else if (hitsBottom && !assignedSf.has('sf2')) {
+      assignedSf.set('sf2', ev);
+      usedSfIds.add(ev.id);
+    }
+  });
+
+  ['sf1', 'sf2'].forEach((sfKey, idx) => {
+    if (assignedSf.has(sfKey)) return;
+    const targetLoc = idx + 1;
+    const byLoc = semifinalPool.find((ev) => {
+      if (usedSfIds.has(ev.id)) return false;
+      const meta = metaByEventId.get(String(ev.id));
+      return meta && meta.bracketLocation === targetLoc;
+    });
+    const fallback = byLoc || semifinalPool.find((ev) => !usedSfIds.has(ev.id));
+    if (fallback) {
+      assignedSf.set(sfKey, fallback);
+      usedSfIds.add(fallback.id);
+    }
+  });
+
+  const teamsSelected = cfpEvents.some(
+    (ev) => isRealPlayoffTeam(ev.home) || isRealPlayoffTeam(ev.away)
+  );
+
+  const frNodes = {};
+  frDefs.forEach((def) => {
+    const ev = assignedFr.get(def.key) || null;
+    frNodes[def.key] = buildBracketGameNode({
+      slotKey: `fr-${def.key}`,
+      roundKey: 'firstRound',
+      roundLabel: 'First Round',
+      event: ev,
+      metaMatchup: ev ? metaByEventId.get(String(ev.id)) : null,
+      topSeedHint: def.topSeed,
+      bottomSeedHint: def.bottomSeed,
+      topPlaceholder: `Seed #${def.topSeed} · TBD`,
+      bottomPlaceholder: `Seed #${def.bottomSeed} · TBD`
+    });
+  });
+
+  const qfNodes = {};
+  qfDefs.forEach((def) => {
+    const ev = assignedQf.get(def.key) || null;
+    const frIds = getGameTeamIds(assignedFr.get(def.key));
+    const node = buildBracketGameNode({
+      slotKey: `qf-${def.key}`,
+      roundKey: 'quarterfinals',
+      roundLabel: 'Quarterfinal',
+      event: ev,
+      metaMatchup: ev ? metaByEventId.get(String(ev.id)) : null,
+      topSeedHint: def.byeSeed,
+      bottomSeedHint: null,
+      topPlaceholder: `Seed #${def.byeSeed} · First-Round Bye`,
+      bottomPlaceholder: `Winner · ${def.frLabel}`,
+      bottomPreferenceIds: frIds
+    });
+    if (!teamsSelected) {
+      node.bowlName = 'CFP Quarterfinal';
+      node.venueLabel = 'NY6 Bowl Site · TBD';
+      node.venueLocation = '';
+      node.broadcast = '';
+      node.dateLabelOverride = 'Dec 30 – Jan 1 · TBD';
+    }
+    qfNodes[def.key] = node;
+  });
+
+  const q1Ids = getGameTeamIds(assignedQf.get('q1'));
+  const q2Ids = getGameTeamIds(assignedQf.get('q2'));
+  const q3Ids = getGameTeamIds(assignedQf.get('q3'));
+  const q4Ids = getGameTeamIds(assignedQf.get('q4'));
+
+  const sf1Ev = assignedSf.get('sf1') || null;
+  const sf2Ev = assignedSf.get('sf2') || null;
+
+  const sf1Node = buildBracketGameNode({
+    slotKey: 'sf1',
+    roundKey: 'semifinals',
+    roundLabel: 'Semifinal',
+    event: sf1Ev,
+    metaMatchup: sf1Ev ? metaByEventId.get(String(sf1Ev.id)) : null,
+    topPlaceholder: teamsSelected ? `Winner · ${qfNodes.q1.bowlName}` : 'Winner · Quarterfinal 1',
+    bottomPlaceholder: teamsSelected ? `Winner · ${qfNodes.q2.bowlName}` : 'Winner · Quarterfinal 2',
+    topPreferenceIds: q1Ids,
+    bottomPreferenceIds: q2Ids
+  });
+  const sf2Node = buildBracketGameNode({
+    slotKey: 'sf2',
+    roundKey: 'semifinals',
+    roundLabel: 'Semifinal',
+    event: sf2Ev,
+    metaMatchup: sf2Ev ? metaByEventId.get(String(sf2Ev.id)) : null,
+    topPlaceholder: teamsSelected ? `Winner · ${qfNodes.q3.bowlName}` : 'Winner · Quarterfinal 3',
+    bottomPlaceholder: teamsSelected ? `Winner · ${qfNodes.q4.bowlName}` : 'Winner · Quarterfinal 4',
+    topPreferenceIds: q3Ids,
+    bottomPreferenceIds: q4Ids
+  });
+
+  if (!teamsSelected) {
+    [sf1Node, sf2Node].forEach((node) => {
+      node.bowlName = 'CFP Semifinal';
+      node.venueLabel = 'NY6 Bowl Site · TBD';
+      node.venueLocation = '';
+      node.broadcast = '';
+      node.dateLabelOverride = 'Jan 14 – 15 · TBD';
+    });
+  }
+
+  const sfNodes = { sf1: sf1Node, sf2: sf2Node };
+
+  const champNode = buildBracketGameNode({
+    slotKey: 'championship',
+    roundKey: 'championship',
+    roundLabel: 'National Championship',
+    event: champEvent,
+    metaMatchup: champEvent ? metaByEventId.get(String(champEvent.id)) : null,
+    topPlaceholder: teamsSelected ? `Winner · ${sfNodes.sf1.bowlName}` : 'Winner · Semifinal 1',
+    bottomPlaceholder: teamsSelected ? `Winner · ${sfNodes.sf2.bowlName}` : 'Winner · Semifinal 2',
+    topPreferenceIds: getGameTeamIds(sf1Ev),
+    bottomPreferenceIds: getGameTeamIds(sf2Ev)
+  });
+
+  const allNodes = [
+    frNodes.q1,
+    frNodes.q2,
+    frNodes.q3,
+    frNodes.q4,
+    qfNodes.q1,
+    qfNodes.q2,
+    qfNodes.q3,
+    qfNodes.q4,
+    sfNodes.sf1,
+    sfNodes.sf2,
+    champNode
+  ];
+
+  const champion =
+    champNode.state === 'post' || champNode.completed
+      ? champNode.topTeam.winner
+        ? champNode.topTeam
+        : champNode.bottomTeam.winner
+          ? champNode.bottomTeam
+          : null
+      : null;
+
+  // Build 12-team Seeded Field summary
+  const eliminatedIds = new Set();
+  const teamEntryById = new Map();
+  allNodes.forEach((node) => {
+    [node.topTeam, node.bottomTeam].forEach((slotTeam) => {
+      if (slotTeam.isTBD || !slotTeam.id) return;
+      if (slotTeam.eliminated) eliminatedIds.add(slotTeam.id);
+      const prev = teamEntryById.get(slotTeam.id);
+      if (!prev || (!prev.seed && slotTeam.seed)) {
+        teamEntryById.set(slotTeam.id, slotTeam);
+      }
+    });
+  });
+
+  const seededField = Array.from(teamEntryById.values())
+    .map((team) => ({
+      seed: team.seed || 99,
+      team,
+      hasBye: Boolean(team.seed && team.seed <= 4),
+      status:
+        champion && champion.id === team.id
+          ? 'champion'
+          : eliminatedIds.has(team.id)
+            ? 'eliminated'
+            : 'alive'
+    }))
+    .sort((a, b) => a.seed - b.seed || a.team.shortName.localeCompare(b.team.shortName));
+
+  return {
+    seasonYear: Number(seasonYear),
+    teamsSelected,
+    champion,
+    liveCount: allNodes.filter((n) => n.state === 'in').length,
+    completedCount: allNodes.filter((n) => n.state === 'post' || n.completed).length,
+    totalGames: cfpEvents.length,
+    roundsMeta: espnBracketMeta?.rounds || [],
+    firstRound: frNodes,
+    quarterfinals: qfNodes,
+    semifinals: sfNodes,
+    championship: champNode,
+    seededField,
+    events: cfpEvents
+  };
+}
+
+export async function getPlayoffBracket({ season = null, force = false } = {}) {
+  const validSeason = /^\d{4}$/.test(String(season || '')) ? Number(season) : null;
+  const fallbackYear = new Date().getFullYear();
+  const targetYear = validSeason || fallbackYear;
+
+  const sbUrl = `${BASE}/scoreboard?groups=80&dates=${targetYear}&seasontype=3&limit=200`;
+  const [sbRaw, bracketMeta] = await Promise.all([
+    fetchJson(sbUrl, 15000, { force }),
+    fetchOptionalBracketMetadata(force)
+  ]);
+
+  const resolvedSeasonYear = validSeason || sbRaw?.season?.year || targetYear;
+  const normalizedEvents = Array.isArray(sbRaw?.events) ? sbRaw.events.map(normalizeEvent) : [];
+
+  return buildCfpBracketModel({
+    seasonYear: resolvedSeasonYear,
+    events: normalizedEvents,
+    espnBracketMeta: bracketMeta
+  });
+}
+
+async function fetchOptionalBracketMetadata(force = false) {
+  const cacheKey = 'local:playoff-bracket';
+  if (!force) {
+    const cached = clientCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      return cached.data;
+    }
+  }
+  try {
+    const res = await fetch(`/api/playoff-bracket${force ? '?force=1' : ''}`);
+    if (!res.ok) return null;
+    const data = await res.json();
+    clientCache.set(cacheKey, {
+      data,
+      expiresAt: Date.now() + 60000
+    });
+    return data;
+  } catch (err) {
+    return null;
+  }
+}

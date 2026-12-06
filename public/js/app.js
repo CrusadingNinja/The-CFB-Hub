@@ -5,6 +5,7 @@ import {
   getTeamsDirectory,
   buildTeamsCatalog,
   getTeamPageData,
+  getPlayoffBracket,
   getSeasonResultsGraph,
   getPpvStreams,
   getTimStreams,
@@ -17,6 +18,7 @@ import { renderLiveView, refreshLiveDetailPaneOnly } from './views/liveView.js';
 import { renderStandingsView } from './views/standingsView.js';
 import { renderRankingsView } from './views/rankingsView.js';
 import { renderTeamsView } from './views/teamsView.js';
+import { renderPlayoffsView } from './views/playoffsView.js';
 import { renderTransitiveView } from './views/transitiveView.js';
 import { renderWatchView, toggleWatchFullscreen, openStreamInWatch } from './views/watchView.js';
 import { mountGameDetail } from './views/gameDetail.js';
@@ -54,6 +56,7 @@ let teamsDirectoryPromise = null;
 let transitiveGraphPromise = null;
 let activeTeamRequestToken = 0;
 let activeRankingsRequestToken = 0;
+let activePlayoffsRequestToken = 0;
 let watchAutoPopulated = false;
 let lastPpvFetchAt = 0;
 
@@ -77,6 +80,7 @@ function describePageLabel(state) {
   if (state.route === 'watch') return 'Watch';
   if (state.route === 'standings') return 'Standings';
   if (state.route === 'rankings') return 'Rankings';
+  if (state.route === 'playoffs') return 'Playoffs';
   if (state.route === 'transitive') {
     return state.transitiveMode === 'farthest' ? 'Farthest Chains' : 'Transitive W/Ls';
   }
@@ -112,6 +116,7 @@ function pushLinkHistorySnapshot(prevState = getState()) {
     rankingsWeekKey: prevState.rankingsWeekKey,
     rankingsViewMode: prevState.rankingsViewMode,
     rankingsConferenceFilter: prevState.rankingsConferenceFilter,
+    playoffsSeason: prevState.playoffsSeason,
     selectedTeamId: prevState.selectedTeamId ? String(prevState.selectedTeamId) : null,
     teamSelectedSeason: prevState.teamSelectedSeason,
     teamScheduleFilter: prevState.teamScheduleFilter || 'all',
@@ -165,6 +170,7 @@ async function goBackToPreviousPage() {
     rankingsWeekKey: snap.rankingsWeekKey,
     rankingsViewMode: snap.rankingsViewMode,
     rankingsConferenceFilter: snap.rankingsConferenceFilter,
+    playoffsSeason: snap.playoffsSeason ?? getState().playoffsSeason,
     selectedTeamId: snap.selectedTeamId,
     teamSelectedSeason: snap.teamSelectedSeason,
     teamScheduleFilter: snap.teamScheduleFilter,
@@ -198,6 +204,12 @@ async function goBackToPreviousPage() {
   if (snap.route === 'teams' && snap.selectedTeamId && !snap.teamPageData) {
     await openTeamPage(snap.selectedTeamId, { season: snap.teamSelectedSeason, recordHistory: false });
     restoreScrolls();
+  } else if (snap.route === 'playoffs') {
+    const targetSeason = snap.playoffsSeason || getState().currentSeasonYear;
+    if (!getState().playoffsData || (targetSeason && getState().playoffsData?.seasonYear !== Number(targetSeason))) {
+      await loadPlayoffs({ season: targetSeason, force: false });
+      restoreScrolls();
+    }
   } else if (snap.route === 'schedule') {
     const targetKey = `${snap.group}:${snap.seasonType}:${snap.selectedWeek}`;
     if (lastScheduleLoadKey !== targetKey) {
@@ -324,6 +336,16 @@ function updateChrome(state) {
         const countLabel = state.teamsDirectory.length ? `${state.teamsDirectory.length} ` : '';
         topSubtitleEl.textContent = `${countLabel}NCAA Football Teams Directory`;
       }
+    } else if (state.route === 'playoffs') {
+      const yr = state.playoffsSeason || state.playoffsData?.seasonYear || state.currentSeasonYear || '';
+      const statusDetail = state.playoffsData?.champion
+        ? `Champion: ${state.playoffsData.champion.shortName}`
+        : state.playoffsData?.liveCount > 0
+          ? `${state.playoffsData.liveCount} Live`
+          : state.playoffsData?.teamsSelected
+            ? '12-Team Field Set'
+            : 'Awaiting Selection Sunday';
+      topSubtitleEl.textContent = `${yr} College Football Playoff Bracket · ${statusDetail}${updatedText}`;
     } else if (state.route === 'transitive') {
       const yr = state.transitiveSeasonGraph?.seasonYear || state.currentSeasonYear || '';
       const count = state.transitiveSeasonGraph?.completedCount;
@@ -524,6 +546,34 @@ async function loadTeamsDirectory({ force = false } = {}) {
   return teamsDirectoryPromise;
 }
 
+async function loadPlayoffs({ season = null, force = false, silent = false } = {}) {
+  const reqToken = ++activePlayoffsRequestToken;
+  const prev = getState();
+  const targetSeason =
+    Number(season) || Number(prev.playoffsSeason) || Number(prev.currentSeasonYear) || new Date().getFullYear();
+
+  if (!silent) {
+    setState({ playoffsSeason: targetSeason, playoffsLoading: true, playoffsError: null });
+  }
+  try {
+    const data = await getPlayoffBracket({ season: targetSeason, force });
+    if (reqToken !== activePlayoffsRequestToken) return;
+    setState({
+      playoffsSeason: data.seasonYear,
+      playoffsData: data,
+      playoffsLoading: false,
+      playoffsError: null,
+      lastUpdated: Date.now()
+    });
+  } catch (err) {
+    if (reqToken !== activePlayoffsRequestToken) return;
+    setState({
+      playoffsLoading: false,
+      playoffsError: err.message || 'Failed to load College Football Playoff bracket'
+    });
+  }
+}
+
 async function loadTransitiveSeasonGraph({ season = null, force = false } = {}) {
   if (transitiveGraphPromise && !force) {
     return transitiveGraphPromise;
@@ -619,6 +669,7 @@ function findEventById(eventId) {
     s.scoreboardEvents.find((e) => e.id === String(eventId)) ||
     s.liveEvents.find((e) => e.id === String(eventId)) ||
     s.teamPageData?.events?.find((e) => e.id === String(eventId)) ||
+    s.playoffsData?.events?.find((e) => e.id === String(eventId)) ||
     null
   );
 }
@@ -795,6 +846,30 @@ const teamsCallbacks = {
   },
   onOpenGameSheet(eventId) {
     openGameSheet(eventId);
+  }
+};
+
+const playoffsCallbacks = {
+  onSelectGame(eventId, titleHint = '') {
+    openGameSheet(eventId, titleHint);
+  },
+  onChangeSeason(seasonYear) {
+    loadPlayoffs({ season: seasonYear, force: false });
+  },
+  onOpenRankings() {
+    pushLinkHistorySnapshot(getState());
+    setState({
+      route: 'rankings',
+      rankingsViewMode: 'cfp',
+      ...getHistoryPatch()
+    });
+    if (!getState().rankingsData) {
+      loadRankings({ force: false });
+    }
+    window.scrollTo({ top: 0, behavior: 'auto' });
+  },
+  onRetry() {
+    loadPlayoffs({ season: getState().playoffsSeason, force: true });
   }
 };
 
@@ -1081,6 +1156,9 @@ function renderActiveView(state, { preserveDetailPane = false } = {}) {
   } else if (state.route === 'teams') {
     lastLiveSelectedRendered = null;
     renderTeamsView(appViewEl, teamsCallbacks);
+  } else if (state.route === 'playoffs') {
+    lastLiveSelectedRendered = null;
+    renderPlayoffsView(appViewEl, playoffsCallbacks);
   } else if (state.route === 'transitive') {
     lastLiveSelectedRendered = null;
     renderTransitiveView(appViewEl, transitiveCallbacks);
@@ -1128,6 +1206,8 @@ async function performManualRefresh() {
       } else {
         await loadTeamsDirectory({ force: true });
       }
+    } else if (s.route === 'playoffs') {
+      await loadPlayoffs({ season: s.playoffsSeason, force: true });
     } else if (s.route === 'transitive') {
       await Promise.all([
         loadTransitiveSeasonGraph({ force: true }),
@@ -1180,6 +1260,11 @@ async function pollTick() {
       refreshLiveDetailPaneOnly(appViewEl, true);
     } else if (after.route === 'watch' && Date.now() - lastPpvFetchAt >= 60000) {
       await loadWatchStreams({ force: true, silent: true });
+    } else if (
+      after.route === 'playoffs' &&
+      (!after.playoffsSeason || Number(after.playoffsSeason) === Number(after.currentSeasonYear))
+    ) {
+      await loadPlayoffs({ season: after.playoffsSeason, force: true, silent: true });
     }
 
     if (after.sheetEventId) {
@@ -1247,6 +1332,14 @@ function wireEvents() {
         loadStandings({ force: false });
       } else if (targetRoute === 'rankings' && !getState().rankingsData) {
         loadRankings({ force: false });
+      } else if (targetRoute === 'playoffs') {
+        const curPlayoffs = getState();
+        if (!curPlayoffs.playoffsData) {
+          loadPlayoffs({
+            season: curPlayoffs.playoffsSeason || curPlayoffs.currentSeasonYear || new Date().getFullYear(),
+            force: false
+          });
+        }
       } else if (targetRoute === 'transitive') {
         const curState = getState();
         if (curState.teamsRaw.length === 0) {

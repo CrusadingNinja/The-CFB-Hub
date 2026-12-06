@@ -1225,6 +1225,11 @@ function reconcileVideoStage(stageHost, state, allEvents, callbacks) {
         existingIframe.title = slot.name;
       }
     } else {
+      const slotSource = normalizeWatchSource(slot.source);
+      const iframeAttrs =
+        slotSource === 'timstreams'
+          ? 'frameborder="0" marginheight="0" marginwidth="0" scrolling="no" allowfullscreen allow="autoplay; encrypted-media; picture-in-picture; fullscreen"'
+          : 'frameborder="0" allowfullscreen allow="autoplay; fullscreen; encrypted-media; picture-in-picture" referrerpolicy="no-referrer"';
       const nextCard = document.createElement('article');
       nextCard.className = `md-card watch-slot-card has-stream${isPrimary ? ' is-primary' : ''}${isTarget ? ' is-target' : ''}${isPipFocused ? ' is-pip-focused' : ''}`;
       nextCard.dataset.slotIndex = String(idx);
@@ -1242,10 +1247,7 @@ function reconcileVideoStage(stageHost, state, allEvents, callbacks) {
             class="watch-player-iframe"
             src="${escapeHtml(slot.iframe)}"
             title="${escapeHtml(slot.name)}"
-            frameborder="0"
-            allowfullscreen
-            allow="autoplay; fullscreen; encrypted-media; picture-in-picture"
-            referrerpolicy="no-referrer"
+            ${iframeAttrs}
           ></iframe>
         </div>
       `;

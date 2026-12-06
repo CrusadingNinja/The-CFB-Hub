@@ -1,7 +1,7 @@
 // Reactive application state store
 
 const initialState = {
-  route: 'schedule', // 'schedule' | 'live' | 'watch' | 'standings' | 'rankings' | 'teams' | 'transitive'
+  route: 'schedule', // 'schedule' | 'live' | 'watch' | 'standings' | 'rankings' | 'teams' | 'playoffs' | 'transitive'
   canGoBack: false,
   backPageLabel: '',
   theme: 'light',    // 'light' | 'dark'
@@ -115,6 +115,12 @@ const initialState = {
   watchPipMinimized: false,
   watchCategoryFilter: 'cfb', // 'cfb' | 'live' | 'football' | 'all'
   watchSearchQuery: '',
+
+  // Playoffs Bracket state
+  playoffsSeason: null,
+  playoffsData: null,
+  playoffsLoading: false,
+  playoffsError: null,
 
   // Transitive W/Ls state
   transitiveMode: 'matchup', // 'matchup' | 'farthest'
