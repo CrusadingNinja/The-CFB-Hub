@@ -1369,7 +1369,7 @@ export async function getTeamPageData(teamId, { season = null, force = false } =
 
   const [teamInfoRes, schedRegRes, schedPostRes, statsRes] = await Promise.all([
     fetchJson(`${BASE}/teams/${encodedId}`, 60000, { force }),
-    fetchJson(`${BASE}/teams/${encodedId}/schedule?season=${seasonYear}`, 30000, { force }).catch(() => ({ events: [] })),
+    fetchJson(`${BASE}/teams/${encodedId}/schedule?season=${seasonYear}&seasontype=2`, 30000, { force }).catch(() => ({ events: [] })),
     fetchOptionalJson(`${BASE}/teams/${encodedId}/schedule?season=${seasonYear}&seasontype=3`, 60000, { force }),
     fetchOptionalJson(`${BASE}/teams/${encodedId}/statistics?season=${seasonYear}`, 60000, { force })
   ]);

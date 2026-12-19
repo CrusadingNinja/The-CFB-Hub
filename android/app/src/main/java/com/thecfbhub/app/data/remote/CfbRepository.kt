@@ -224,7 +224,7 @@ class CfbRepository(
     val infoDef = async { fetchJsonObject("$espnBaseUrl/teams/$encId", ttlMs = 60_000L, force = force) }
     val regDef = async {
       fetchOptionalJsonObject(
-        "$espnBaseUrl/teams/$encId/schedule?season=$seasonYear",
+        "$espnBaseUrl/teams/$encId/schedule?season=$seasonYear&seasontype=2",
         ttlMs = 30_000L,
         force = force
       ) ?: JSONObject()
