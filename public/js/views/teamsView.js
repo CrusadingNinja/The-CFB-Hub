@@ -1,4 +1,5 @@
 import { getState, setState } from '../store.js';
+import { buildTeamStatsComparison } from '../api.js';
 import {
   escapeHtml,
   renderTeamLogo,
@@ -10,6 +11,7 @@ import { POWER_4_CONFERENCE_IDS } from './scheduleView.js';
 import { adaptColorForTheme, parseBarShare } from './gameDetail.js';
 
 let quickSearchQuery = '';
+let compareSearchQuery = '';
 let lastRenderedTeamId = null;
 
 const TEAM_STAT_FILTER_CHIPS = [
@@ -548,13 +550,113 @@ function renderScheduleGroupSection(title, games, opts) {
   `;
 }
 
-function renderTeamStatisticsSection(data, teamColor, state, seasonYear) {
-  const { team, stats, seasonSummary } = data;
-  const oppColor = state.theme === 'dark' ? '#94a3b8' : '#64748b';
-  const selectedCat = state.teamStatsCategory || 'all';
+function renderCompareSearchDropdown(teamsDirectory, query, excludeIds, theme) {
+  const q = query.trim().toLowerCase();
+  if (!q) return '';
 
-  if (!stats || !stats.categories || stats.categories.length === 0) {
-    return `
+  const excluded = new Set((excludeIds || []).filter(Boolean).map(String));
+  const matches = teamsDirectory
+    .filter((t) => {
+      if (excluded.has(String(t.id))) return false;
+      const hay = `${t.displayName} ${t.abbreviation} ${t.conferenceShortName} ${t.division}`.toLowerCase();
+      return hay.includes(q);
+    })
+    .slice(0, 8);
+
+  if (matches.length === 0) {
+    return `<div class="team-quick-empty muted">No NCAA teams matching "${escapeHtml(query)}"</div>`;
+  }
+
+  return matches
+    .map(
+      (t) => `
+    <button class="team-quick-item" type="button" data-compare-team="${escapeHtml(t.id)}">
+      ${renderTeamLogo(t, { size: 'sm', theme })}
+      <span class="team-quick-item-name">
+        ${renderRankBadge(t.rank)}
+        <span>${escapeHtml(t.displayName)}</span>
+      </span>
+      <span class="muted" style="font-size:11px;white-space:nowrap;">${escapeHtml(t.conferenceShortName || t.division)}</span>
+    </button>
+  `
+    )
+    .join('');
+}
+
+function getDistinctCompareColor(compareTeam, teamColor, theme) {
+  const fallbackPalette = theme === 'dark' ? '#818cf8' : '#4f46e5';
+  const primary = adaptColorForTheme(compareTeam?.color || fallbackPalette, theme);
+  if (primary.toLowerCase() !== String(teamColor || '').toLowerCase()) {
+    return primary;
+  }
+  const alt = adaptColorForTheme(compareTeam?.alternateColor || fallbackPalette, theme);
+  if (alt.toLowerCase() !== String(teamColor || '').toLowerCase()) {
+    return alt;
+  }
+  return fallbackPalette;
+}
+
+const TEAM_STAT_SPLIT_MODES = [
+  { key: 'total', label: 'Season Total' },
+  { key: 'regPerGame', label: 'Per Reg. Game' },
+  { key: 'post', label: 'Postseason / Bowl' },
+  { key: 'totalPerGame', label: 'Total / Game' }
+];
+
+function getStatSplitDisplay(item, splitMode) {
+  if (!item) return { value: '—', tooltip: '' };
+  switch (splitMode) {
+    case 'regPerGame':
+      return { value: item.regPerGameValue || '—', tooltip: '' };
+    case 'post':
+      return { value: item.postValue || '—', tooltip: item.postTooltip || '' };
+    case 'totalPerGame':
+      return { value: item.totalPerGameValue || '—', tooltip: '' };
+    case 'total':
+    default:
+      return { value: item.teamValue ?? '—', tooltip: '' };
+  }
+}
+
+function formatSplitCountLabel(splitMeta) {
+  if (!splitMeta || !splitMeta.totalGames) return '';
+  const { totalGames, regularGames, postseasonGames, postseasonGameLabels = [] } = splitMeta;
+  const regLabel = `${regularGames} Regular Season`;
+  const postLabel =
+    postseasonGames > 0
+      ? `${postseasonGames} Postseason / Conf. Champ${postseasonGameLabels.length ? ` (${postseasonGameLabels.join(', ')})` : ''}`
+      : '0 Postseason / Bowls';
+  return `${totalGames} GP · ${regLabel} · ${postLabel}`;
+}
+
+function formatShortSplitMeta(splitMeta) {
+  if (!splitMeta || !splitMeta.totalGames) return '';
+  return `${splitMeta.regularGames} Reg · ${splitMeta.postseasonGames} Post`;
+}
+
+function renderSplitCell(value, tooltip = '', extraClass = '') {
+  const isNA = !value || value === '—';
+  const cls = ['tabular', isNA ? 'team-stat-na' : '', extraClass].filter(Boolean).join(' ');
+  const titleAttr = tooltip ? ` title="${escapeHtml(tooltip)}"` : '';
+  return `<td class="${cls}"${titleAttr}>${escapeHtml(isNA ? '—' : value)}</td>`;
+}
+
+function renderFallbackScoringSection(data, seasonYear) {
+  const { seasonSummary, regularSeasonSummary, postseasonSummary } = data;
+  const regSum = regularSeasonSummary || seasonSummary;
+  const postSum = postseasonSummary || { completedCount: 0, record: '0-0', pointsFor: 0, pointsAgainst: 0, ppg: '-', oppPpg: '-', pointDiffDisplay: '-' };
+  const regGp = Number(regSum?.completedCount) || 0;
+  const postGp = Number(postSum?.completedCount) || 0;
+  const totGp = Number(seasonSummary?.completedCount) || 0;
+  const fmtDiv = (num, den) => (den > 0 && Number.isFinite(num) ? (num / den).toFixed(1) : '—');
+  const splitLabel = formatSplitCountLabel({
+    totalGames: totGp,
+    regularGames: regGp,
+    postseasonGames: postGp,
+    postseasonGameLabels: []
+  });
+
+  return `
       <section class="md-card team-section-card">
         <div class="team-section-header">
           <div>
@@ -568,25 +670,149 @@ function renderTeamStatisticsSection(data, teamColor, state, seasonYear) {
           <span>ESPN does not publish full passing/rushing/defensive team boxscore splits for this division or season. Showing schedule-derived scoring metrics below.</span>
         </div>
 
+        ${splitLabel ? `<div class="team-stats-split-meta"><span class="material-symbols-rounded" style="font-size:16px;">calendar_month</span><span>${escapeHtml(splitLabel)}</span></div>` : ''}
+
         <div class="team-stats-cat-grid">
           <div class="md-card team-stat-cat-card">
             <h4 class="team-stat-cat-title">Season Scoring &amp; Splits</h4>
-            <table class="team-stat-table">
-              <tbody>
-                <tr><td>Games Completed</td><td class="tabular">${escapeHtml(seasonSummary.completedCount)}</td></tr>
-                <tr><td>Overall Record</td><td class="tabular">${escapeHtml(seasonSummary.record)}</td></tr>
-                <tr><td>Home / Road Record</td><td class="tabular">${escapeHtml(seasonSummary.homeRecord)} / ${escapeHtml(seasonSummary.awayRecord)}</td></tr>
-                <tr><td>Total Points Scored</td><td class="tabular">${escapeHtml(seasonSummary.pointsFor)}</td></tr>
-                <tr><td>Total Points Allowed</td><td class="tabular">${escapeHtml(seasonSummary.pointsAgainst)}</td></tr>
-                <tr><td>Points Per Game</td><td class="tabular">${escapeHtml(seasonSummary.ppg)}</td></tr>
-                <tr><td>Opponent Points Per Game</td><td class="tabular">${escapeHtml(seasonSummary.oppPpg)}</td></tr>
-                <tr><td>Point Differential</td><td class="tabular">${escapeHtml(seasonSummary.pointDiffDisplay)}</td></tr>
-              </tbody>
-            </table>
+            <div class="team-stat-table-wrap">
+              <table class="team-stat-table team-stat-table-splits">
+                <thead>
+                  <tr>
+                    <th>Statistic</th>
+                    <th title="Full season total">Total</th>
+                    <th title="Per regular season game (excluding conference championships &amp; bowls)">Reg / Gm</th>
+                    <th class="team-stat-col-post" title="Postseason, bowl, and conference championship games only">Post / Bowl</th>
+                    <th title="Per game across all completed games">Total / Gm</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr>
+                    <td>Games Completed</td>
+                    <td class="tabular" style="font-weight:700;">${escapeHtml(totGp)}</td>
+                    ${renderSplitCell(String(regGp))}
+                    ${renderSplitCell(String(postGp), '', 'team-stat-col-post')}
+                    ${renderSplitCell('—')}
+                  </tr>
+                  <tr>
+                    <td>Overall Record</td>
+                    <td class="tabular" style="font-weight:700;">${escapeHtml(seasonSummary.record)}</td>
+                    ${renderSplitCell(regGp > 0 ? regSum.record : '—')}
+                    ${renderSplitCell(postGp > 0 ? postSum.record : '—', '', 'team-stat-col-post')}
+                    ${renderSplitCell('—')}
+                  </tr>
+                  <tr>
+                    <td>Total Points Scored</td>
+                    <td class="tabular" style="font-weight:700;">${escapeHtml(seasonSummary.pointsFor)}</td>
+                    ${renderSplitCell(fmtDiv(regSum.pointsFor, regGp))}
+                    ${renderSplitCell(postGp > 0 ? String(postSum.pointsFor) : '—', postGp > 1 ? `${postSum.pointsFor} total (${fmtDiv(postSum.pointsFor, postGp)}/gm across ${postGp} postseason games)` : '', 'team-stat-col-post')}
+                    ${renderSplitCell(fmtDiv(seasonSummary.pointsFor, totGp))}
+                  </tr>
+                  <tr>
+                    <td>Total Points Allowed</td>
+                    <td class="tabular" style="font-weight:700;">${escapeHtml(seasonSummary.pointsAgainst)}</td>
+                    ${renderSplitCell(fmtDiv(regSum.pointsAgainst, regGp))}
+                    ${renderSplitCell(postGp > 0 ? String(postSum.pointsAgainst) : '—', postGp > 1 ? `${postSum.pointsAgainst} total (${fmtDiv(postSum.pointsAgainst, postGp)}/gm across ${postGp} postseason games)` : '', 'team-stat-col-post')}
+                    ${renderSplitCell(fmtDiv(seasonSummary.pointsAgainst, totGp))}
+                  </tr>
+                  <tr>
+                    <td>Points Per Game</td>
+                    <td class="tabular" style="font-weight:700;">${escapeHtml(seasonSummary.ppg)}</td>
+                    ${renderSplitCell(regGp > 0 ? regSum.ppg : '—')}
+                    ${renderSplitCell(postGp > 0 ? postSum.ppg : '—', '', 'team-stat-col-post')}
+                    ${renderSplitCell(totGp > 0 ? seasonSummary.ppg : '—')}
+                  </tr>
+                  <tr>
+                    <td>Opponent Points Per Game</td>
+                    <td class="tabular" style="font-weight:700;">${escapeHtml(seasonSummary.oppPpg)}</td>
+                    ${renderSplitCell(regGp > 0 ? regSum.oppPpg : '—')}
+                    ${renderSplitCell(postGp > 0 ? postSum.oppPpg : '—', '', 'team-stat-col-post')}
+                    ${renderSplitCell(totGp > 0 ? seasonSummary.oppPpg : '—')}
+                  </tr>
+                  <tr>
+                    <td>Point Differential</td>
+                    <td class="tabular" style="font-weight:700;">${escapeHtml(seasonSummary.pointDiffDisplay)}</td>
+                    ${renderSplitCell(regGp > 0 ? fmtDiv(regSum.pointDiff, regGp) : '—')}
+                    ${renderSplitCell(postGp > 0 ? postSum.pointDiffDisplay : '—', '', 'team-stat-col-post')}
+                    ${renderSplitCell(totGp > 0 ? fmtDiv(seasonSummary.pointDiff, totGp) : '—')}
+                  </tr>
+                </tbody>
+              </table>
+            </div>
           </div>
         </div>
       </section>
-    `;
+  `;
+}
+
+function renderTeamStatisticsSection(data, teamColor, state, seasonYear) {
+  const { team, stats } = data;
+  const selectedCat = state.teamStatsCategory || 'all';
+  const splitMode = state.teamStatsSplitMode || 'total';
+  const {
+    teamsDirectory = [],
+    teamsById = {},
+    teamCompareId,
+    teamCompareData,
+    teamCompareLoading,
+    teamCompareError,
+    theme
+  } = state;
+
+  const hasCompareSelection = Boolean(teamCompareId);
+  const compareFallback = hasCompareSelection ? teamsById[String(teamCompareId)] || null : null;
+  const compareDataMatches =
+    hasCompareSelection &&
+    teamCompareData &&
+    String(teamCompareData.team?.id) === String(teamCompareId) &&
+    Number(teamCompareData.seasonYear) === Number(seasonYear);
+  const compareTeam = compareDataMatches ? teamCompareData.team : compareFallback;
+  const compareStats = compareDataMatches ? teamCompareData.stats : null;
+  const compareColor = compareTeam ? getDistinctCompareColor(compareTeam, teamColor, theme) : null;
+  const canCompare = Boolean(stats && stats.categories && stats.categories.length > 0 && compareStats);
+  const comparisonRows = canCompare ? buildTeamStatsComparison(stats, compareStats, splitMode) : [];
+
+  const compareControlsHtml = `
+    <div class="team-compare-controls">
+      ${
+        hasCompareSelection && compareTeam
+          ? `
+        <div class="team-compare-active-pill">
+          ${renderTeamLogo(compareTeam, { size: 'sm', theme })}
+          <span class="team-compare-pill-name">${escapeHtml(compareTeam.shortName || compareTeam.displayName)}</span>
+          <button
+            class="team-compare-clear-btn"
+            type="button"
+            id="team-compare-clear-btn"
+            aria-label="Clear team comparison"
+            title="Clear team comparison"
+          >
+            <span class="material-symbols-rounded" style="font-size:15px;">close</span>
+          </button>
+        </div>
+      `
+          : ''
+      }
+      <div class="team-compare-search-wrap">
+        <label class="md-search-bar team-quick-search-bar" aria-label="Choose a team to compare statistics with">
+          <span class="material-symbols-rounded muted">compare_arrows</span>
+          <input
+            id="team-compare-search"
+            type="search"
+            value="${escapeHtml(compareSearchQuery)}"
+            placeholder="${hasCompareSelection ? 'Switch comparison team...' : 'Compare with team...'}"
+            autocomplete="off"
+          >
+        </label>
+        <div class="team-quick-dropdown${compareSearchQuery.trim() ? ' open' : ''}" id="team-compare-dropdown">
+          ${renderCompareSearchDropdown(teamsDirectory, compareSearchQuery, [team.id, teamCompareId], theme)}
+        </div>
+      </div>
+    </div>
+  `;
+
+  if (!stats || !stats.categories || stats.categories.length === 0) {
+    return renderFallbackScoringSection(data, seasonYear);
   }
 
   const availableGroups = new Set(stats.categories.map((c) => c.groupKey));
@@ -595,58 +821,153 @@ function renderTeamStatisticsSection(data, teamColor, state, seasonYear) {
       ? stats.categories
       : stats.categories.filter((c) => c.groupKey === selectedCat);
 
-  return `
-    <section class="md-card team-section-card">
-      <div class="team-section-header">
-        <div>
-          <h3 class="section-heading">${escapeHtml(seasonYear)} Team Statistics</h3>
-          <div class="muted" style="font-size:12px;">Season totals, efficiency averages, and opponent comparisons via ESPN</div>
-        </div>
-      </div>
+  const activeSplitObj = TEAM_STAT_SPLIT_MODES.find((m) => m.key === splitMode) || TEAM_STAT_SPLIT_MODES[0];
+  const headerSubtitle = canCompare
+    ? `Comparing ${team.shortName} vs. ${compareTeam.shortName} · ${seasonYear} Season (${activeSplitObj.label}) via ESPN`
+    : `Season totals, per-regular-season-game, postseason/bowl &amp; total-per-game splits via ESPN · Conference championships count as postseason`;
 
-      ${
-        stats.overviewComparisons.length > 0
-          ? `
-        <div class="md-card md-card-filled team-compare-card">
-          <div class="team-compare-header">
-            <div style="display:flex;align-items:center;gap:6px;">
-              <span class="team-color-swatch" style="background:${teamColor}"></span>
-              <strong style="color:${teamColor};">${escapeHtml(team.abbreviation || team.shortName)}</strong>
-            </div>
-            <span class="muted" style="font-size:11px;font-weight:700;letter-spacing:0.4px;">SEASON TEAM VS. OPPONENTS</span>
-            <div style="display:flex;align-items:center;gap:6px;">
-              <strong style="color:${oppColor};">Opponents</strong>
-              <span class="team-color-swatch" style="background:${oppColor}"></span>
+  const splitMetaBarHtml = !canCompare
+    ? `
+      <div class="team-stats-split-meta">
+        <span class="material-symbols-rounded" style="font-size:16px;">analytics</span>
+        <span>${escapeHtml(formatSplitCountLabel(stats.splitMeta) || 'Conference championship games count as postseason')}</span>
+        ${
+          stats.splitMeta && stats.splitMeta.postseasonGames > 0 && !stats.splitMeta.hasPostseasonStats
+            ? `<span class="team-stat-na" style="margin-left:auto;font-size:11px;">Per-game postseason breakdown unavailable from ESPN for this season</span>`
+            : ''
+        }
+      </div>
+    `
+    : '';
+
+  let compareBannerHtml = '';
+  if (hasCompareSelection && teamCompareLoading && !compareStats) {
+    compareBannerHtml = `
+      <div class="team-fallback-stats-note muted">
+        <span class="material-symbols-rounded" style="font-size:18px;">hourglass_top</span>
+        <span>Loading ${escapeHtml(compareTeam?.displayName || 'comparison team')} ${escapeHtml(seasonYear)} statistics...</span>
+      </div>
+    `;
+  } else if (hasCompareSelection && teamCompareError) {
+    compareBannerHtml = `
+      <div class="team-fallback-stats-note">
+        <span class="material-symbols-rounded" style="font-size:18px;color:var(--md-sys-color-error);">error_outline</span>
+        <span style="flex:1;">${escapeHtml(teamCompareError)}</span>
+        <button class="md-btn md-btn-tonal team-game-open-btn" type="button" id="team-compare-retry-btn">Retry</button>
+        <button class="md-btn md-btn-outlined team-game-open-btn" type="button" id="team-compare-error-clear-btn">Clear</button>
+      </div>
+    `;
+  } else if (hasCompareSelection && compareDataMatches && !compareStats) {
+    compareBannerHtml = `
+      <div class="team-fallback-stats-note muted">
+        <span class="material-symbols-rounded" style="font-size:18px;">info</span>
+        <span>ESPN does not publish full ${escapeHtml(seasonYear)} boxscore statistics for ${escapeHtml(compareTeam?.displayName || 'this team')}.</span>
+      </div>
+    `;
+  } else if (canCompare) {
+    const teamAMissingPost = splitMode === 'post' && !(stats.splitMeta?.postseasonGames > 0);
+    const teamBMissingPost = splitMode === 'post' && !(compareStats.splitMeta?.postseasonGames > 0);
+    const missingPostNames = [
+      teamAMissingPost ? team.shortName : '',
+      teamBMissingPost ? compareTeam.shortName : ''
+    ].filter(Boolean);
+
+    compareBannerHtml = `
+      <div class="md-card md-card-filled team-compare-card">
+        <div class="team-compare-header">
+          <div class="team-compare-header-side">
+            <span class="team-color-swatch" style="background:${escapeHtml(teamColor)}"></span>
+            ${renderTeamLogo(team, { size: 'sm', theme })}
+            <div style="display:flex;flex-direction:column;">
+              <strong style="color:${escapeHtml(teamColor)};">${escapeHtml(team.shortName || team.abbreviation)}</strong>
+              ${stats.splitMeta ? `<span class="muted" style="font-size:10px;">${escapeHtml(formatShortSplitMeta(stats.splitMeta))}</span>` : ''}
             </div>
           </div>
+          <span class="muted team-compare-kicker">${escapeHtml(seasonYear)} TEAM COMPARISON · ${escapeHtml(activeSplitObj.label.toUpperCase())}</span>
+          <div class="team-compare-header-side is-right">
+            <div style="display:flex;flex-direction:column;align-items:flex-end;">
+              <strong
+                class="team-page-link"
+                data-team-id="${escapeHtml(compareTeam.id)}"
+                role="link"
+                tabindex="0"
+                style="color:${escapeHtml(compareColor)};"
+                title="Open ${escapeHtml(compareTeam.displayName)} team page"
+              >${escapeHtml(compareTeam.shortName || compareTeam.abbreviation)}</strong>
+              ${compareStats.splitMeta ? `<span class="muted" style="font-size:10px;">${escapeHtml(formatShortSplitMeta(compareStats.splitMeta))}</span>` : ''}
+            </div>
+            ${renderTeamLogo(compareTeam, { size: 'sm', theme })}
+            <span class="team-color-swatch" style="background:${escapeHtml(compareColor)}"></span>
+          </div>
+        </div>
 
-          <div class="stats-comparison-list">
-            ${stats.overviewComparisons
+        <div class="md-chip-row team-compare-split-bar" role="tablist" aria-label="Comparison statistic split mode">
+          ${TEAM_STAT_SPLIT_MODES.map(
+            (m) => `
+            <button
+              class="md-chip${splitMode === m.key ? ' selected' : ''}"
+              type="button"
+              role="tab"
+              aria-selected="${splitMode === m.key ? 'true' : 'false'}"
+              data-team-stat-split="${escapeHtml(m.key)}"
+            >
+              ${escapeHtml(m.label)}
+            </button>
+          `
+          ).join('')}
+        </div>
+
+        ${
+          missingPostNames.length > 0
+            ? `<div class="team-fallback-stats-note muted" style="margin:10px 0 0;">
+                <span class="material-symbols-rounded" style="font-size:16px;">info</span>
+                <span>No completed postseason, bowl, or conference championship games for ${escapeHtml(missingPostNames.join(' & '))} in ${escapeHtml(seasonYear)}.</span>
+              </div>`
+            : ''
+        }
+
+        ${
+          comparisonRows.length > 0
+            ? `
+          <div class="stats-comparison-list" style="margin-top:12px;">
+            ${comparisonRows
               .map((row) => {
-                const { awayPct, homePct } = parseBarShare(row.teamNumeric, row.oppNumeric);
+                const { awayPct, homePct } = parseBarShare(row.teamANumeric, row.teamBNumeric);
                 return `
                   <div class="stat-compare-item">
                     <div class="stat-compare-labels">
-                      <strong style="color:${teamColor};">${escapeHtml(row.teamValue)}</strong>
-                      <span class="muted">
-                        ${escapeHtml(row.label)}
-                        ${row.oppRank ? `<span style="opacity:0.8;"> (Opp #${escapeHtml(row.oppRank)})</span>` : ''}
-                      </span>
-                      <strong>${escapeHtml(row.oppValue)}</strong>
+                      <strong style="color:${escapeHtml(teamColor)};">${escapeHtml(row.teamAValue)}</strong>
+                      <span class="muted">${escapeHtml(row.label)}</span>
+                      <strong style="color:${escapeHtml(compareColor)};">${escapeHtml(row.teamBValue)}</strong>
                     </div>
                     <div class="stat-compare-bar">
-                      <div class="stat-bar-away" style="width:${awayPct}%;background-color:${teamColor};${awayPct === 0 ? 'display:none;' : ''}"></div>
-                      <div class="stat-bar-home" style="width:${homePct}%;background-color:${oppColor};${homePct === 0 ? 'display:none;' : ''}"></div>
+                      <div class="stat-bar-away" style="width:${awayPct}%;background-color:${escapeHtml(teamColor)};${awayPct === 0 ? 'display:none;' : ''}"></div>
+                      <div class="stat-bar-home" style="width:${homePct}%;background-color:${escapeHtml(compareColor)};${homePct === 0 ? 'display:none;' : ''}"></div>
                     </div>
                   </div>
                 `;
               })
               .join('')}
           </div>
+        `
+            : ''
+        }
+      </div>
+    `;
+  }
+
+  return `
+    <section class="md-card team-section-card">
+      <div class="team-section-header">
+        <div>
+          <h3 class="section-heading">${escapeHtml(seasonYear)} Team Statistics</h3>
+          <div class="muted" style="font-size:12px;">${headerSubtitle}</div>
         </div>
-      `
-          : ''
-      }
+        ${compareControlsHtml}
+      </div>
+
+      ${splitMetaBarHtml}
+      ${compareBannerHtml}
 
       <div class="md-chip-row" style="margin:14px 0;">
         ${TEAM_STAT_FILTER_CHIPS.filter((ch) => ch.key === 'all' || availableGroups.has(ch.key))
@@ -671,25 +992,46 @@ function renderTeamStatisticsSection(data, teamColor, state, seasonYear) {
           <div class="md-card team-stat-cat-card">
             <h4 class="team-stat-cat-title">${escapeHtml(cat.displayName)}</h4>
             <div class="team-stat-table-wrap">
-              <table class="team-stat-table">
+              <table class="team-stat-table${canCompare ? '' : ' team-stat-table-splits'}">
                 <thead>
                   <tr>
                     <th>Statistic</th>
-                    <th>${escapeHtml(team.abbreviation || 'Team')}</th>
-                    <th>Opp</th>
+                    ${
+                      canCompare
+                        ? `<th><span class="team-stat-col-head"><span class="team-color-swatch" style="background:${escapeHtml(teamColor)}"></span>${escapeHtml(team.abbreviation || 'Team')}</span></th>
+                           <th><span class="team-stat-col-head"><span class="team-color-swatch" style="background:${escapeHtml(compareColor)}"></span>${escapeHtml(compareTeam.abbreviation || compareTeam.shortName)}</span></th>`
+                        : `<th title="Full season total">Total</th>
+                           <th title="Per regular season game (excluding conference championships &amp; bowls)">Reg / Gm</th>
+                           <th class="team-stat-col-post" title="Postseason, bowl, and conference championship games only">Post / Bowl</th>
+                           <th title="Per game across all completed games">Total / Gm</th>`
+                    }
                   </tr>
                 </thead>
                 <tbody>
                   ${cat.items
-                    .map(
-                      (item) => `
+                    .map((item) => {
+                      if (canCompare) {
+                        const compareItem = compareStats.statLookup[`${cat.name}:${item.name}`];
+                        const aDisp = getStatSplitDisplay(item, splitMode);
+                        const bDisp = getStatSplitDisplay(compareItem, splitMode);
+                        return `
+                    <tr title="${escapeHtml(item.description)}">
+                      <td>${escapeHtml(item.label)}</td>
+                      <td class="tabular${aDisp.value === '—' ? ' team-stat-na' : ''}" style="font-weight:700;${aDisp.value !== '—' ? `color:${escapeHtml(teamColor)};` : ''}"${aDisp.tooltip ? ` title="${escapeHtml(aDisp.tooltip)}"` : ''}>${escapeHtml(aDisp.value)}</td>
+                      <td class="tabular${bDisp.value === '—' ? ' team-stat-na' : ''}" style="font-weight:700;${bDisp.value !== '—' ? `color:${escapeHtml(compareColor)};` : ''}"${bDisp.tooltip ? ` title="${escapeHtml(bDisp.tooltip)}"` : ''}>${escapeHtml(bDisp.value)}</td>
+                    </tr>
+                  `;
+                      }
+                      return `
                     <tr title="${escapeHtml(item.description)}">
                       <td>${escapeHtml(item.label)}</td>
                       <td class="tabular" style="font-weight:700;">${escapeHtml(item.teamValue)}</td>
-                      <td class="tabular muted">${escapeHtml(item.oppValue ?? '-')}</td>
+                      ${renderSplitCell(item.regPerGameValue)}
+                      ${renderSplitCell(item.postValue, item.postTooltip, 'team-stat-col-post')}
+                      ${renderSplitCell(item.totalPerGameValue)}
                     </tr>
-                  `
-                    )
+                  `;
+                    })
                     .join('')}
                 </tbody>
               </table>
@@ -720,6 +1062,7 @@ function renderTeamPage(container, state, callbacks, focusSnap) {
 
   if (lastRenderedTeamId !== String(selectedTeamId)) {
     quickSearchQuery = '';
+    compareSearchQuery = '';
     lastRenderedTeamId = String(selectedTeamId);
   }
 
@@ -964,6 +1307,12 @@ function renderTeamPage(container, state, callbacks, focusSnap) {
     });
   });
 
+  container.querySelectorAll('[data-team-stat-split]').forEach((btn) => {
+    btn.addEventListener('click', () => {
+      setState({ teamStatsSplitMode: btn.dataset.teamStatSplit });
+    });
+  });
+
   container.querySelectorAll('[data-open-game]').forEach((btn) => {
     btn.addEventListener('click', () => {
       callbacks.onOpenGameSheet(btn.dataset.openGame);
@@ -996,13 +1345,74 @@ function renderTeamPage(container, state, callbacks, focusSnap) {
       bindQuickItems();
     });
   }
+
+  const compareInput = container.querySelector('#team-compare-search');
+  const compareDropdown = container.querySelector('#team-compare-dropdown');
+  const bindCompareItems = () => {
+    if (!compareDropdown) return;
+    compareDropdown.querySelectorAll('[data-compare-team]').forEach((item) => {
+      item.addEventListener('click', () => {
+        compareSearchQuery = '';
+        callbacks.onSelectCompareTeam(item.dataset.compareTeam);
+      });
+    });
+  };
+  bindCompareItems();
+
+  if (compareInput && compareDropdown) {
+    compareInput.addEventListener('input', () => {
+      compareSearchQuery = compareInput.value;
+      compareDropdown.classList.toggle('open', Boolean(compareSearchQuery.trim()));
+      compareDropdown.innerHTML = renderCompareSearchDropdown(
+        teamsDirectory,
+        compareSearchQuery,
+        [selectedTeamId, state.teamCompareId],
+        theme
+      );
+      bindCompareItems();
+    });
+    compareInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape') {
+        compareSearchQuery = '';
+        compareInput.value = '';
+        compareDropdown.classList.remove('open');
+        compareDropdown.innerHTML = '';
+      }
+    });
+  }
+
+  const clearCompareBtn = container.querySelector('#team-compare-clear-btn');
+  if (clearCompareBtn) {
+    clearCompareBtn.addEventListener('click', () => {
+      compareSearchQuery = '';
+      callbacks.onClearCompareTeam();
+    });
+  }
+
+  const errorClearCompareBtn = container.querySelector('#team-compare-error-clear-btn');
+  if (errorClearCompareBtn) {
+    errorClearCompareBtn.addEventListener('click', () => {
+      compareSearchQuery = '';
+      callbacks.onClearCompareTeam();
+    });
+  }
+
+  const retryCompareBtn = container.querySelector('#team-compare-retry-btn');
+  if (retryCompareBtn && state.teamCompareId) {
+    retryCompareBtn.addEventListener('click', () => {
+      callbacks.onSelectCompareTeam(state.teamCompareId);
+    });
+  }
 }
 
 export function renderTeamsView(container, callbacks) {
   const state = getState();
   const activeEl = document.activeElement;
   const focusSnap =
-    activeEl && (activeEl.id === 'teams-dir-search' || activeEl.id === 'team-quick-search')
+    activeEl &&
+    (activeEl.id === 'teams-dir-search' ||
+      activeEl.id === 'team-quick-search' ||
+      activeEl.id === 'team-compare-search')
       ? {
           id: activeEl.id,
           start: activeEl.selectionStart,

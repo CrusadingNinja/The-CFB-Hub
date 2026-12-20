@@ -5,6 +5,7 @@ import {
   getTeamsDirectory,
   buildTeamsCatalog,
   getTeamPageData,
+  getTeamComparisonStatistics,
   getPlayoffBracket,
   getSeasonResultsGraph,
   getPpvStreams,
@@ -55,6 +56,7 @@ let lastRenderedTeamId = null;
 let teamsDirectoryPromise = null;
 let transitiveGraphPromise = null;
 let activeTeamRequestToken = 0;
+let activeTeamCompareToken = 0;
 let activeRankingsRequestToken = 0;
 let activePlayoffsRequestToken = 0;
 let watchAutoPopulated = false;
@@ -601,6 +603,60 @@ async function loadTransitiveSeasonGraph({ season = null, force = false } = {}) 
   return transitiveGraphPromise;
 }
 
+async function loadTeamComparison(compareTeamId, { season = null, force = false } = {}) {
+  const reqToken = ++activeTeamCompareToken;
+  if (!compareTeamId || /^-\d+$/.test(String(compareTeamId))) {
+    setState({
+      teamCompareId: null,
+      teamCompareData: null,
+      teamCompareLoading: false,
+      teamCompareError: null
+    });
+    return;
+  }
+
+  const targetId = String(compareTeamId);
+  const cur = getState();
+  const seasonYear =
+    Number(season) ||
+    cur.teamSelectedSeason ||
+    cur.teamPageData?.seasonYear ||
+    cur.currentSeasonYear ||
+    new Date().getFullYear();
+
+  const preserveData =
+    cur.teamCompareData &&
+    String(cur.teamCompareData.team?.id) === targetId &&
+    Number(cur.teamCompareData.seasonYear) === Number(seasonYear);
+
+  setState({
+    teamCompareId: targetId,
+    teamCompareData: preserveData ? cur.teamCompareData : null,
+    teamCompareLoading: true,
+    teamCompareError: null
+  });
+
+  try {
+    const data = await getTeamComparisonStatistics(targetId, { season: seasonYear, force });
+    if (reqToken !== activeTeamCompareToken || String(getState().teamCompareId || '') !== targetId) {
+      return;
+    }
+    setState({
+      teamCompareData: data,
+      teamCompareLoading: false,
+      teamCompareError: null
+    });
+  } catch (err) {
+    if (reqToken !== activeTeamCompareToken || String(getState().teamCompareId || '') !== targetId) {
+      return;
+    }
+    setState({
+      teamCompareLoading: false,
+      teamCompareError: err.message || 'Failed to load comparison team statistics'
+    });
+  }
+}
+
 async function openTeamPage(teamId, { season = null, force = false, recordHistory = true } = {}) {
   if (!teamId || /^-\d+$/.test(String(teamId))) return;
   const targetId = String(teamId);
@@ -624,6 +680,11 @@ async function openTeamPage(teamId, { season = null, force = false, recordHistor
   const defaultSeason = prev.currentSeasonYear || new Date().getFullYear();
   const isSameTeam = String(prev.selectedTeamId) === targetId;
   const resolvedSeason = Number(season) || (isSameTeam && prev.teamSelectedSeason ? prev.teamSelectedSeason : defaultSeason);
+  const activeCompareId = isSameTeam ? prev.teamCompareId : null;
+
+  if (!isSameTeam) {
+    activeTeamCompareToken += 1;
+  }
 
   if (prev.teamsRaw.length === 0) {
     loadTeamsDirectory({ force: false });
@@ -637,9 +698,21 @@ async function openTeamPage(teamId, { season = null, force = false, recordHistor
     teamPageData: isSameTeam ? prev.teamPageData : null,
     teamPageLoading: true,
     teamPageError: null,
+    ...(!isSameTeam
+      ? {
+          teamCompareId: null,
+          teamCompareData: null,
+          teamCompareLoading: false,
+          teamCompareError: null
+        }
+      : {}),
     ...getHistoryPatch()
   });
   window.scrollTo({ top: 0, behavior: 'auto' });
+
+  if (activeCompareId) {
+    loadTeamComparison(activeCompareId, { season: resolvedSeason, force });
+  }
 
   try {
     const data = await getTeamPageData(targetId, { season: resolvedSeason, force });
@@ -841,8 +914,23 @@ const teamsCallbacks = {
     if (top && top.route === 'teams' && !top.selectedTeamId) {
       linkHistoryStack.pop();
     }
-    setState({ selectedTeamId: null, teamPageError: null, ...getHistoryPatch() });
+    activeTeamCompareToken += 1;
+    setState({
+      selectedTeamId: null,
+      teamPageError: null,
+      teamCompareId: null,
+      teamCompareData: null,
+      teamCompareLoading: false,
+      teamCompareError: null,
+      ...getHistoryPatch()
+    });
     window.scrollTo({ top: 0, behavior: 'auto' });
+  },
+  onSelectCompareTeam(compareTeamId) {
+    loadTeamComparison(compareTeamId);
+  },
+  onClearCompareTeam() {
+    loadTeamComparison(null);
   },
   onOpenGameSheet(eventId) {
     openGameSheet(eventId);

@@ -1174,27 +1174,562 @@ function mapTeamStatGroupKey(categoryName) {
   }
 }
 
-function normalizeTeamStatistics(statsRaw) {
+const CORE_BASE = 'https://sports.core.api.espn.com/v2/sports/football/leagues/college-football';
+
+export const TEAM_STAT_COMPARISON_SPECS = [
+  { key: 'passing:netPassingYards', label: 'Passing Yards' },
+  { key: 'passing:completionPct', label: 'Completion %' },
+  { key: 'rushing:rushingYards', label: 'Rushing Yards' },
+  { key: 'rushing:yardsPerRushAttempt', label: 'Yards Per Rush' },
+  { key: 'miscellaneous:firstDowns', label: 'Total 1st Downs' },
+  { key: 'miscellaneous:thirdDownConvPct', label: '3rd Down %' },
+  { key: 'scoring:totalTouchdowns', label: 'Total Touchdowns' },
+  { key: 'defensive:sacks', label: 'Sacks' },
+  { key: 'defensiveInterceptions:interceptions', label: 'Interceptions' },
+  { key: 'kicking:fieldGoalPct', label: 'Field Goal %' }
+];
+
+const POST_GAME_STAT_ALIASES = {
+  'miscellaneous:fumblesLost': 'general:fumblesLost',
+  'passing:totalPoints': 'scoring:totalPoints',
+  'rushing:totalPoints': 'scoring:totalPoints',
+  'receiving:totalPoints': 'scoring:totalPoints',
+  'passing:totalTouchdowns': 'scoring:totalTouchdowns',
+  'rushing:totalTouchdowns': 'scoring:totalTouchdowns',
+  'receiving:totalTouchdowns': 'scoring:totalTouchdowns'
+};
+
+const SIGNED_COUNTING_KEYS = new Set([
+  'passing:sackYardsLost',
+  'miscellaneous:turnOverDifferential'
+]);
+
+const GAMES_PLAYED_STAT_NAMES = new Set(['gamesPlayed', 'teamGamesPlayed']);
+
+const LONG_MAX_STAT_NAMES = new Set([
+  'longPassing',
+  'longRushing',
+  'longReception',
+  'longInterception',
+  'longKickReturn',
+  'longPuntReturn',
+  'longFieldGoalMade',
+  'longPunt'
+]);
+
+const COMPOUND_STAT_SPECS = {
+  'passing:completionAttempts': ['passing:completions', 'passing:passingAttempts'],
+  'passing:sacksYardsLost': ['passing:sacks', 'passing:sackYardsLost'],
+  'miscellaneous:thirdDownEff': ['miscellaneous:thirdDownConvs', 'miscellaneous:thirdDownAttempts'],
+  'miscellaneous:fourthDownEff': ['miscellaneous:fourthDownConvs', 'miscellaneous:fourthDownAttempts'],
+  'miscellaneous:totalPenaltiesYards': ['miscellaneous:totalPenalties', 'miscellaneous:totalPenaltyYards'],
+  'defensiveInterceptions:totalInterceptionsYards': ['defensiveInterceptions:interceptions', 'defensiveInterceptions:interceptionYards'],
+  'general:fumblesAndLost': ['general:fumbles', 'general:fumblesLost'],
+  'returning:totalPuntReturnsYards': ['returning:puntReturns', 'returning:puntReturnYards'],
+  'kicking:totalKickoffYards': ['kicking:kickoffReturns', 'kicking:kickoffReturnYards'],
+  'kicking:totalGoalsVsAttemps': ['kicking:fieldGoalsMade', 'kicking:fieldGoalAttempts'],
+  'punting:totalPuntsYards': ['punting:punts', 'punting:puntYards']
+};
+
+const PER_GAME_STAT_NUMERATORS = {
+  'passing:netPassingYardsPerGame': 'passing:netPassingYards',
+  'passing:passingYardsPerGame': 'passing:passingYards',
+  'passing:yardsPerGame': 'rushing:totalYards',
+  'rushing:rushingYardsPerGame': 'rushing:rushingYards',
+  'receiving:receivingYardsPerGame': 'receiving:receivingYards'
+};
+
+const RATIO_STAT_SPECS = {
+  'passing:completionPct': { num: 'passing:completions', den: 'passing:passingAttempts', scale: 100, decimals: 1 },
+  'passing:interceptionPct': { num: 'passing:interceptions', den: 'passing:passingAttempts', scale: 100, decimals: 2 },
+  'passing:passingTouchdownPct': { num: 'passing:passingTouchdowns', den: 'passing:passingAttempts', scale: 100, decimals: 2 },
+  'passing:yardsPerPassAttempt': { num: 'passing:netPassingYards', den: 'passing:passingAttempts', scale: 1, decimals: 1 },
+  'rushing:yardsPerRushAttempt': { num: 'rushing:rushingYards', den: 'rushing:rushingAttempts', scale: 1, decimals: 1 },
+  'receiving:yardsPerReception': { num: 'receiving:receivingYards', den: 'receiving:receptions', scale: 1, decimals: 1 },
+  'miscellaneous:thirdDownConvPct': { num: 'miscellaneous:thirdDownConvs', den: 'miscellaneous:thirdDownAttempts', scale: 100, decimals: 2 },
+  'miscellaneous:fourthDownConvPct': { num: 'miscellaneous:fourthDownConvs', den: 'miscellaneous:fourthDownAttempts', scale: 100, decimals: 2 },
+  'defensive:avgInterceptionYards': { num: 'defensiveInterceptions:interceptionYards', den: 'defensiveInterceptions:interceptions', scale: 1, decimals: 1 },
+  'returning:yardsPerKickReturn': { num: 'returning:kickReturnYards', den: 'returning:kickReturns', scale: 1, decimals: 1 },
+  'returning:yardsPerPuntReturn': { num: 'returning:puntReturnYards', den: 'returning:puntReturns', scale: 1, decimals: 1 },
+  'kicking:fieldGoalPct': { num: 'kicking:fieldGoalsMade', den: 'kicking:fieldGoalAttempts', scale: 100, decimals: 1 },
+  'kicking:extraPointPct': { num: 'kicking:extraPointsMade', den: 'kicking:extraPointAttempts', scale: 100, decimals: 1 },
+  'kicking:avgKickoffReturnYards': { num: 'kicking:kickoffReturnYards', den: 'kicking:kickoffReturns', scale: 1, decimals: 1 },
+  'punting:grossAvgPuntYards': { num: 'punting:puntYards', den: 'punting:punts', scale: 1, decimals: 1 },
+  'punting:avgPuntReturnYards': { num: 'punting:puntReturnYards', den: 'punting:puntReturns', scale: 1, decimals: 1 }
+};
+
+export function isPostseasonOrConfChampEvent(ev) {
+  if (!ev) return false;
+  if (String(ev.seasonTypeId || '') === '3') return true;
+  const h = String(ev.headline || '');
+  if (!h) return false;
+  if (/\bchampionship\b/i.test(h) && !/\b(classic|kickoff)\b/i.test(h)) return true;
+  if (Number(ev.weekNumber) >= 13 && /\btitle game\b/i.test(h)) return true;
+  return false;
+}
+
+async function fetchTeamPostseasonGameStats(teamId, completedPostEvents, { force = false } = {}) {
+  if (!Array.isArray(completedPostEvents) || completedPostEvents.length === 0) {
+    return { gameStatMaps: [], loadedCount: 0 };
+  }
+  const encodedTeamId = encodeURIComponent(String(teamId));
+  const responses = await Promise.all(
+    completedPostEvents.map((ev) => {
+      const eid = encodeURIComponent(String(ev.id));
+      const url = `${CORE_BASE}/events/${eid}/competitions/${eid}/competitors/${encodedTeamId}/statistics`;
+      return fetchOptionalJson(url, 300000, { force });
+    })
+  );
+
+  const gameStatMaps = [];
+  responses.forEach((raw) => {
+    const cats = raw?.splits?.categories;
+    if (!Array.isArray(cats) || cats.length === 0) return;
+    const map = {};
+    cats.forEach((cat) => {
+      const catName = cat?.name || '';
+      (cat?.stats || []).forEach((s) => {
+        if (!s?.name) return;
+        const val = typeof s.value === 'number' ? s.value : Number(s.value);
+        if (Number.isFinite(val)) {
+          map[`${catName}:${s.name}`] = val;
+        }
+      });
+    });
+    gameStatMaps.push(map);
+  });
+
+  return {
+    gameStatMaps,
+    loadedCount: gameStatMaps.length
+  };
+}
+
+function cleanZero(num) {
+  if (!Number.isFinite(num)) return null;
+  return Math.abs(num) < 1e-9 ? 0 : num;
+}
+
+function formatSplitNumber(val, decimals = 1, { trimZeroDecimals = false } = {}) {
+  const n = cleanZero(val);
+  if (n === null) return '—';
+  const rounded = decimals === 0 ? Math.round(n) : Number(n.toFixed(decimals));
+  const safe = Math.abs(rounded) < 1e-9 ? 0 : rounded;
+  if (decimals === 0) {
+    return safe.toLocaleString('en-US', { maximumFractionDigits: 0 });
+  }
+  return safe.toLocaleString('en-US', {
+    minimumFractionDigits: trimZeroDecimals ? 0 : decimals,
+    maximumFractionDigits: decimals
+  });
+}
+
+function formatPossessionMMSS(totalSeconds) {
+  const n = cleanZero(totalSeconds);
+  if (n === null || n < 0) return '—';
+  const rounded = Math.round(n);
+  const mins = Math.floor(rounded / 60);
+  const secs = rounded % 60;
+  return `${mins}:${String(secs).padStart(2, '0')}`;
+}
+
+function normalizeTeamStatistics(statsRaw, splitContext = null) {
   const catsRaw = statsRaw?.results?.stats?.categories;
   if (!Array.isArray(catsRaw) || catsRaw.length === 0) {
     return null;
   }
 
-  const oppMap = new Map();
-  const oppRaw = Array.isArray(statsRaw?.results?.opponent) ? statsRaw.results.opponent : [];
-  oppRaw.forEach((cat) => {
-    const statMap = new Map();
-    (cat.stats || []).forEach((s) => {
-      if (s?.name && !statMap.has(s.name)) {
-        statMap.set(s.name, s);
-      }
+  // Raw season numeric map keyed by `${cat.name}:${stat.name}`
+  const seasonNumericMap = {};
+  const seasonDisplayMap = {};
+  catsRaw.forEach((cat) => {
+    const catName = cat?.name || 'general';
+    (cat?.stats || []).forEach((s) => {
+      const statKey = s?.name || '';
+      if (!statKey) return;
+      const key = `${catName}:${statKey}`;
+      if (seasonNumericMap[key] !== undefined) return;
+      const num = typeof s.value === 'number' ? s.value : Number(s.value);
+      seasonNumericMap[key] = Number.isFinite(num) ? num : NaN;
+      seasonDisplayMap[key] = s.displayValue ?? String(s.value ?? '0');
     });
-    oppMap.set(cat.name, statMap);
   });
+
+  const regGames = Number(splitContext?.regularGames) || 0;
+  const postGames = Number(splitContext?.postseasonGames) || 0;
+  const totalGames = regGames + postGames;
+  const postGameStatMaps = Array.isArray(splitContext?.postGameStatMaps) ? splitContext.postGameStatMaps : [];
+  const loadedPostGames = Number(splitContext?.loadedPostGames) || 0;
+  const postseasonGameLabels = Array.isArray(splitContext?.postseasonGameLabels)
+    ? splitContext.postseasonGameLabels
+    : [];
+  const hasAllPostStats = postGames === 0 || (loadedPostGames === postGames && postGameStatMaps.length === postGames);
+  const hasSplitContext = Boolean(splitContext && totalGames > 0);
+
+  const getSeasonNum = (key) => {
+    if (Number.isFinite(seasonNumericMap[key])) return seasonNumericMap[key];
+    const alias = POST_GAME_STAT_ALIASES[key];
+    if (alias && Number.isFinite(seasonNumericMap[alias])) return seasonNumericMap[alias];
+    return null;
+  };
+
+  const getPostGameVal = (gameMap, key) => {
+    if (Number.isFinite(gameMap[key])) return gameMap[key];
+    const alias = POST_GAME_STAT_ALIASES[key];
+    if (alias && Number.isFinite(gameMap[alias])) return gameMap[alias];
+    return null;
+  };
+
+  // Returns { seasonVal, postTotal, regTotal, okPost, okReg } for an additive counting stat key
+  const getAdditiveSplit = (key) => {
+    const seasonVal = getSeasonNum(key);
+    if (seasonVal === null || !hasSplitContext) {
+      return { seasonVal, postTotal: null, regTotal: null, okPost: false, okReg: false };
+    }
+    if (postGames === 0) {
+      return { seasonVal, postTotal: null, regTotal: seasonVal, okPost: false, okReg: regGames > 0 };
+    }
+    if (!hasAllPostStats) {
+      return { seasonVal, postTotal: null, regTotal: null, okPost: false, okReg: false };
+    }
+    let sum = 0;
+    let foundAny = false;
+    for (const gm of postGameStatMaps) {
+      const v = getPostGameVal(gm, key);
+      if (v !== null) {
+        sum += v;
+        foundAny = true;
+      }
+    }
+    if (!foundAny && seasonVal !== 0) {
+      return { seasonVal, postTotal: null, regTotal: null, okPost: false, okReg: false };
+    }
+    const postTotal = cleanZero(sum);
+    let regTotal = cleanZero(seasonVal - postTotal);
+    if (!SIGNED_COUNTING_KEYS.has(key) && regTotal !== null && regTotal < 0) {
+      regTotal = 0;
+    }
+    return { seasonVal, postTotal, regTotal, okPost: true, okReg: regGames > 0 };
+  };
+
+  const buildPasserRating = (yards, tds, comps, ints, atts) => {
+    if (
+      yards === null ||
+      tds === null ||
+      comps === null ||
+      ints === null ||
+      atts === null ||
+      atts <= 0
+    ) {
+      return null;
+    }
+    return ((8.4 * yards) + (330 * tds) + (100 * comps) - (200 * ints)) / atts;
+  };
+
+  const computeSplitFields = (catName, statKey, seasonVal) => {
+    const fullKey = `${catName}:${statKey}`;
+    const empty = {
+      regPerGameValue: '—',
+      regPerGameNumeric: null,
+      postValue: '—',
+      postNumeric: null,
+      postPerGameValue: '—',
+      postTooltip: '',
+      totalPerGameValue: '—',
+      totalPerGameNumeric: null
+    };
+
+    if (!hasSplitContext) {
+      return empty;
+    }
+
+    const withPostTooltip = (postNum, decimals = 1, isTime = false) => {
+      if (postNum === null || postGames <= 1) return '';
+      const totalStr = isTime ? formatPossessionMMSS(postNum) : formatSplitNumber(postNum, decimals, { trimZeroDecimals: decimals === 0 });
+      const perGmStr = isTime
+        ? formatPossessionMMSS(postNum / postGames)
+        : formatSplitNumber(postNum / postGames, 1);
+      return `${totalStr} total (${perGmStr}/gm across ${postGames} postseason games)`;
+    };
+
+    // 1. Games Played
+    if (GAMES_PLAYED_STAT_NAMES.has(statKey)) {
+      return {
+        regPerGameValue: String(regGames),
+        regPerGameNumeric: regGames,
+        postValue: String(postGames),
+        postNumeric: postGames,
+        postPerGameValue: String(postGames),
+        postTooltip: postGames > 0 && postseasonGameLabels.length ? postseasonGameLabels.join(', ') : '',
+        totalPerGameValue: '—',
+        totalPerGameNumeric: null
+      };
+    }
+
+    // 2. Compound a-b stats
+    const compoundKeys = COMPOUND_STAT_SPECS[fullKey];
+    if (compoundKeys) {
+      const a = getAdditiveSplit(compoundKeys[0]);
+      const b = getAdditiveSplit(compoundKeys[1]);
+      const regPerGameValue =
+        a.okReg && b.okReg
+          ? `${formatSplitNumber(a.regTotal / regGames, 1)}-${formatSplitNumber(b.regTotal / regGames, 1)}`
+          : '—';
+      const postValue =
+        a.okPost && b.okPost
+          ? `${formatSplitNumber(a.postTotal, 0)}-${formatSplitNumber(b.postTotal, 0)}`
+          : '—';
+      const postPerGameValue =
+        a.okPost && b.okPost && postGames > 0
+          ? `${formatSplitNumber(a.postTotal / postGames, 1)}-${formatSplitNumber(b.postTotal / postGames, 1)}`
+          : '—';
+      const totalPerGameValue =
+        a.seasonVal !== null && b.seasonVal !== null && totalGames > 0
+          ? `${formatSplitNumber(a.seasonVal / totalGames, 1)}-${formatSplitNumber(b.seasonVal / totalGames, 1)}`
+          : '—';
+      return {
+        regPerGameValue,
+        regPerGameNumeric: a.okReg ? cleanZero(a.regTotal / regGames) : null,
+        postValue,
+        postNumeric: a.okPost ? a.postTotal : null,
+        postPerGameValue,
+        postTooltip:
+          a.okPost && b.okPost && postGames > 1
+            ? `${postValue} total (${postPerGameValue}/gm across ${postGames} postseason games)`
+            : '',
+        totalPerGameValue,
+        totalPerGameNumeric: a.seasonVal !== null && totalGames > 0 ? cleanZero(a.seasonVal / totalGames) : null
+      };
+    }
+
+    // 3. Already-per-game stats
+    const perGameNumerator =
+      statKey === 'totalPointsPerGame' ? 'scoring:totalPoints' : PER_GAME_STAT_NUMERATORS[fullKey];
+    if (perGameNumerator) {
+      const numSplit = getAdditiveSplit(perGameNumerator);
+      const regNum = numSplit.okReg ? cleanZero(numSplit.regTotal / regGames) : null;
+      const postNum = numSplit.okPost && postGames > 0 ? cleanZero(numSplit.postTotal / postGames) : null;
+      const totNum = numSplit.seasonVal !== null && totalGames > 0 ? cleanZero(numSplit.seasonVal / totalGames) : null;
+      return {
+        regPerGameValue: formatSplitNumber(regNum, 1),
+        regPerGameNumeric: regNum,
+        postValue: formatSplitNumber(postNum, 1),
+        postNumeric: postNum,
+        postPerGameValue: formatSplitNumber(postNum, 1),
+        postTooltip:
+          numSplit.okPost && postGames > 1
+            ? `${formatSplitNumber(numSplit.postTotal, 0)} total (${formatSplitNumber(postNum, 1)}/gm across ${postGames} postseason games)`
+            : '',
+        totalPerGameValue: formatSplitNumber(totNum, 1),
+        totalPerGameNumeric: totNum
+      };
+    }
+
+    // 4a. Ratio / Percentage stats
+    const ratioSpec = RATIO_STAT_SPECS[fullKey];
+    if (ratioSpec) {
+      const numSplit = getAdditiveSplit(ratioSpec.num);
+      const denSplit = getAdditiveSplit(ratioSpec.den);
+      const computeRate = (n, d) => {
+        if (n === null || d === null || d <= 0) return null;
+        return cleanZero((n / d) * ratioSpec.scale);
+      };
+      const regRate = numSplit.okReg && denSplit.okReg ? computeRate(numSplit.regTotal, denSplit.regTotal) : null;
+      const postRate = numSplit.okPost && denSplit.okPost ? computeRate(numSplit.postTotal, denSplit.postTotal) : null;
+      const totRate =
+        numSplit.seasonVal !== null && denSplit.seasonVal !== null
+          ? computeRate(numSplit.seasonVal, denSplit.seasonVal)
+          : Number.isFinite(seasonVal)
+            ? cleanZero(seasonVal)
+            : null;
+      return {
+        regPerGameValue: formatSplitNumber(regRate, ratioSpec.decimals),
+        regPerGameNumeric: regRate,
+        postValue: formatSplitNumber(postRate, ratioSpec.decimals),
+        postNumeric: postRate,
+        postPerGameValue: formatSplitNumber(postRate, ratioSpec.decimals),
+        postTooltip:
+          postRate !== null && postGames > 1
+            ? `Combined rate across ${postGames} postseason games`
+            : '',
+        totalPerGameValue: formatSplitNumber(totRate, ratioSpec.decimals),
+        totalPerGameNumeric: totRate
+      };
+    }
+
+    // 4b. NCAA Passer Rating (QBRating)
+    if (fullKey === 'passing:QBRating') {
+      const yds = getAdditiveSplit('passing:netPassingYards');
+      const tds = getAdditiveSplit('passing:passingTouchdowns');
+      const comps = getAdditiveSplit('passing:completions');
+      const ints = getAdditiveSplit('passing:interceptions');
+      const atts = getAdditiveSplit('passing:passingAttempts');
+      const regQb =
+        yds.okReg && tds.okReg && comps.okReg && ints.okReg && atts.okReg
+          ? buildPasserRating(yds.regTotal, tds.regTotal, comps.regTotal, ints.regTotal, atts.regTotal)
+          : null;
+      const postQb =
+        yds.okPost && tds.okPost && comps.okPost && ints.okPost && atts.okPost
+          ? buildPasserRating(yds.postTotal, tds.postTotal, comps.postTotal, ints.postTotal, atts.postTotal)
+          : null;
+      const totQb = Number.isFinite(seasonVal)
+        ? cleanZero(seasonVal)
+        : buildPasserRating(yds.seasonVal, tds.seasonVal, comps.seasonVal, ints.seasonVal, atts.seasonVal);
+      return {
+        regPerGameValue: formatSplitNumber(regQb, 1),
+        regPerGameNumeric: cleanZero(regQb),
+        postValue: formatSplitNumber(postQb, 1),
+        postNumeric: cleanZero(postQb),
+        postPerGameValue: formatSplitNumber(postQb, 1),
+        postTooltip:
+          postQb !== null && postGames > 1
+            ? `Combined passer rating across ${postGames} postseason games`
+            : '',
+        totalPerGameValue: formatSplitNumber(totQb, 1),
+        totalPerGameNumeric: cleanZero(totQb)
+      };
+    }
+
+    // 4c. Weighted Net Punt Average
+    if (fullKey === 'punting:netAvgPuntYards') {
+      const totPunts = getSeasonNum('punting:punts');
+      const seasonNet = Number.isFinite(seasonVal) ? seasonVal : null;
+      let postNet = null;
+      let regNet = null;
+      if (postGames === 0) {
+        regNet = seasonNet;
+      } else if (hasAllPostStats && totPunts !== null && seasonNet !== null) {
+        let weightedPostSum = 0;
+        let postPuntsSum = 0;
+        postGameStatMaps.forEach((gm) => {
+          const p = getPostGameVal(gm, 'punting:punts');
+          const net = getPostGameVal(gm, 'punting:netAvgPuntYards');
+          if (p !== null && p > 0 && net !== null) {
+            weightedPostSum += net * p;
+            postPuntsSum += p;
+          }
+        });
+        if (postPuntsSum > 0) {
+          postNet = cleanZero(weightedPostSum / postPuntsSum);
+        }
+        const regPunts = totPunts - postPuntsSum;
+        if (regPunts > 0) {
+          regNet = cleanZero((seasonNet * totPunts - weightedPostSum) / regPunts);
+        }
+      }
+      return {
+        regPerGameValue: formatSplitNumber(regNet, 1),
+        regPerGameNumeric: regNet,
+        postValue: formatSplitNumber(postNet, 1),
+        postNumeric: postNet,
+        postPerGameValue: formatSplitNumber(postNet, 1),
+        postTooltip:
+          postNet !== null && postGames > 1
+            ? `Weighted net punt average across ${postGames} postseason games`
+            : '',
+        totalPerGameValue: formatSplitNumber(seasonNet, 1),
+        totalPerGameNumeric: seasonNet
+      };
+    }
+
+    // 4d. Touchback % & Red Zone % (no direct denominator exposed by ESPN)
+    if (fullKey === 'kicking:touchbackPct' || /^miscellaneous:redzone.*Pct$/.test(fullKey)) {
+      const decimals = fullKey === 'kicking:touchbackPct' ? 0 : 2;
+      const totVal = Number.isFinite(seasonVal) ? cleanZero(seasonVal) : null;
+      let postVals = [];
+      if (postGames > 0 && hasAllPostStats) {
+        postVals = postGameStatMaps
+          .map((gm) => getPostGameVal(gm, fullKey))
+          .filter((v) => v !== null);
+      }
+      const allPostZero = postVals.length === 0 || postVals.every((v) => Math.abs(v) < 1e-9);
+      const isAllZero = totVal === 0 && allPostZero;
+      const postRate =
+        postGames > 0 && hasAllPostStats && postVals.length > 0
+          ? cleanZero(postVals.reduce((a, b) => a + b, 0) / postVals.length)
+          : null;
+      const regRate = postGames === 0 ? totVal : isAllZero ? 0 : null;
+      return {
+        regPerGameValue: formatSplitNumber(regRate, decimals),
+        regPerGameNumeric: regRate,
+        postValue: formatSplitNumber(postRate, decimals),
+        postNumeric: postRate,
+        postPerGameValue: formatSplitNumber(postRate, decimals),
+        postTooltip:
+          postRate !== null && postGames > 1
+            ? `Average across ${postGames} postseason games`
+            : '',
+        totalPerGameValue: formatSplitNumber(totVal, decimals),
+        totalPerGameNumeric: totVal
+      };
+    }
+
+    // 5. Max / Long stats
+    if (LONG_MAX_STAT_NAMES.has(statKey)) {
+      const totLong = Number.isFinite(seasonVal) ? cleanZero(seasonVal) : null;
+      let postMax = null;
+      if (postGames > 0 && hasAllPostStats) {
+        const vals = postGameStatMaps
+          .map((gm) => getPostGameVal(gm, fullKey))
+          .filter((v) => v !== null);
+        if (vals.length > 0) {
+          postMax = cleanZero(Math.max(...vals));
+        }
+      }
+      const regLong =
+        totLong !== null && (postGames === 0 || (postMax !== null && postMax < totLong))
+          ? totLong
+          : null;
+      return {
+        regPerGameValue: formatSplitNumber(regLong, 0),
+        regPerGameNumeric: regLong,
+        postValue: formatSplitNumber(postMax, 0),
+        postNumeric: postMax,
+        postPerGameValue: formatSplitNumber(postMax, 0),
+        postTooltip: postMax !== null ? 'Longest play in postseason / conference championship' : '',
+        totalPerGameValue: '—',
+        totalPerGameNumeric: null
+      };
+    }
+
+    // 6. Possession Time (formatted as MM:SS)
+    if (fullKey === 'miscellaneous:possessionTimeSeconds') {
+      const sp = getAdditiveSplit(fullKey);
+      const regSec = sp.okReg ? cleanZero(sp.regTotal / regGames) : null;
+      const postSec = sp.okPost ? sp.postTotal : null;
+      const totSec = sp.seasonVal !== null && totalGames > 0 ? cleanZero(sp.seasonVal / totalGames) : null;
+      return {
+        regPerGameValue: formatPossessionMMSS(regSec),
+        regPerGameNumeric: regSec,
+        postValue: formatPossessionMMSS(postSec),
+        postNumeric: postSec,
+        postPerGameValue: postSec !== null && postGames > 0 ? formatPossessionMMSS(postSec / postGames) : '—',
+        postTooltip: withPostTooltip(postSec, 0, true),
+        totalPerGameValue: formatPossessionMMSS(totSec),
+        totalPerGameNumeric: totSec
+      };
+    }
+
+    // 7. Additive counting stats
+    const sp = getAdditiveSplit(fullKey);
+    const regNum = sp.okReg ? cleanZero(sp.regTotal / regGames) : null;
+    const postNum = sp.okPost ? sp.postTotal : null;
+    const totNum = sp.seasonVal !== null && totalGames > 0 ? cleanZero(sp.seasonVal / totalGames) : null;
+    return {
+      regPerGameValue: formatSplitNumber(regNum, 1),
+      regPerGameNumeric: regNum,
+      postValue: formatSplitNumber(postNum, 0),
+      postNumeric: postNum,
+      postPerGameValue: postNum !== null && postGames > 0 ? formatSplitNumber(postNum / postGames, 1) : '—',
+      postTooltip: withPostTooltip(postNum, 0, false),
+      totalPerGameValue: formatSplitNumber(totNum, 1),
+      totalPerGameNumeric: totNum
+    };
+  };
 
   const statLookup = {};
   const categories = catsRaw.map((cat) => {
-    const oppCat = oppMap.get(cat.name) || new Map();
+    const catName = cat.name || 'general';
     const seenStatNames = new Set();
     const items = [];
 
@@ -1203,65 +1738,154 @@ function normalizeTeamStatistics(statsRaw) {
       if (!statKey || seenStatNames.has(statKey)) return;
       seenStatNames.add(statKey);
 
-      const oppStat = oppCat.get(statKey);
+      const rawNum = typeof s.value === 'number' ? s.value : Number(s.value ?? 0);
+      const safeNum = Number.isFinite(rawNum) ? rawNum : 0;
+      const splitFields = computeSplitFields(catName, statKey, safeNum);
       const item = {
         name: statKey,
         label: s.displayName || statKey,
         shortLabel: s.shortDisplayName || s.abbreviation || s.displayName || statKey,
         description: s.description || '',
         teamValue: s.displayValue ?? String(s.value ?? '0'),
-        teamNumeric: typeof s.value === 'number' ? s.value : Number(s.value ?? 0),
-        oppValue: oppStat ? oppStat.displayValue ?? String(oppStat.value ?? '-') : null,
-        oppNumeric: oppStat ? (typeof oppStat.value === 'number' ? oppStat.value : Number(oppStat.value ?? 0)) : null,
-        oppRank: oppStat?.rankDisplayValue || ''
+        teamNumeric: safeNum,
+        rankDisplayValue: s.rankDisplayValue || '',
+        ...splitFields
       };
       items.push(item);
 
-      if (!statLookup[`${cat.name}:${statKey}`]) {
-        statLookup[`${cat.name}:${statKey}`] = item;
+      if (!statLookup[`${catName}:${statKey}`]) {
+        statLookup[`${catName}:${statKey}`] = item;
       }
     });
 
     return {
-      name: cat.name || 'general',
-      displayName: cat.displayName || cat.name || 'Team Stats',
-      groupKey: mapTeamStatGroupKey(cat.name),
+      name: catName,
+      displayName: cat.displayName || catName || 'Team Stats',
+      groupKey: mapTeamStatGroupKey(catName),
       items
     };
   });
 
-  const comparisonSpecs = [
-    { key: 'passing:netPassingYards', label: 'Passing Yards' },
-    { key: 'passing:completionPct', label: 'Completion %' },
-    { key: 'rushing:rushingYards', label: 'Rushing Yards' },
-    { key: 'rushing:yardsPerRushAttempt', label: 'Yards Per Rush' },
-    { key: 'miscellaneous:firstDowns', label: 'Total 1st Downs' },
-    { key: 'miscellaneous:thirdDownConvPct', label: '3rd Down %' },
-    { key: 'scoring:totalTouchdowns', label: 'Total Touchdowns' },
-    { key: 'defensive:sacks', label: 'Sacks' },
-    { key: 'defensiveInterceptions:interceptions', label: 'Interceptions' },
-    { key: 'kicking:fieldGoalPct', label: 'Field Goal %' }
-  ];
-
-  const overviewComparisons = comparisonSpecs
-    .map((spec) => {
-      const found = statLookup[spec.key];
-      if (!found || found.oppValue === null) return null;
-      return {
-        label: spec.label,
-        teamValue: found.teamValue,
-        teamNumeric: found.teamNumeric,
-        oppValue: found.oppValue,
-        oppNumeric: found.oppNumeric,
-        oppRank: found.oppRank
-      };
-    })
-    .filter(Boolean);
-
   return {
     seasonYear: statsRaw?.requestedSeason?.year || statsRaw?.season?.year || null,
     categories,
-    overviewComparisons
+    statLookup,
+    splitMeta: {
+      totalGames,
+      regularGames: regGames,
+      postseasonGames: postGames,
+      postseasonGameLabels,
+      hasPostseasonStats: hasAllPostStats && (postGames === 0 || loadedPostGames === postGames)
+    }
+  };
+}
+
+export function buildTeamStatsComparison(statsA, statsB, splitMode = 'total') {
+  if (!statsA?.statLookup || !statsB?.statLookup) {
+    return [];
+  }
+  const getModeValues = (item) => {
+    switch (splitMode) {
+      case 'regPerGame':
+        return { value: item.regPerGameValue, numeric: item.regPerGameNumeric };
+      case 'post':
+        return { value: item.postValue, numeric: item.postNumeric };
+      case 'totalPerGame':
+        return { value: item.totalPerGameValue, numeric: item.totalPerGameNumeric };
+      case 'total':
+      default:
+        return { value: item.teamValue, numeric: item.teamNumeric };
+    }
+  };
+  return TEAM_STAT_COMPARISON_SPECS.map((spec) => {
+    const aItem = statsA.statLookup[spec.key];
+    const bItem = statsB.statLookup[spec.key];
+    if (!aItem || !bItem) return null;
+    const a = getModeValues(aItem);
+    const b = getModeValues(bItem);
+    const aMissing = !a.value || a.value === '—' || a.numeric === null;
+    const bMissing = !b.value || b.value === '—' || b.numeric === null;
+    if (aMissing && bMissing) return null;
+    return {
+      label: spec.label,
+      teamAValue: a.value || '—',
+      teamANumeric: Number.isFinite(a.numeric) ? a.numeric : 0,
+      teamBValue: b.value || '—',
+      teamBNumeric: Number.isFinite(b.numeric) ? b.numeric : 0
+    };
+  }).filter(Boolean);
+}
+
+function buildSplitEventsFromRaw(schedRegRes, schedPostRes) {
+  const rawEvents = [
+    ...(Array.isArray(schedRegRes?.events) ? schedRegRes.events : []),
+    ...(Array.isArray(schedPostRes?.events) ? schedPostRes.events : [])
+  ];
+  const seen = new Set();
+  const completedRegEvents = [];
+  const completedPostEvents = [];
+  rawEvents.forEach((rawEv) => {
+    const eid = String(rawEv?.id || '');
+    if (!eid || seen.has(eid)) return;
+    seen.add(eid);
+    const ev = normalizeEvent(rawEv);
+    if (!(ev.state === 'post' || ev.completed)) return;
+    if (isPostseasonOrConfChampEvent(ev)) {
+      completedPostEvents.push(ev);
+    } else {
+      completedRegEvents.push(ev);
+    }
+  });
+  return { completedRegEvents, completedPostEvents };
+}
+
+export async function getTeamComparisonStatistics(teamId, { season = null, force = false } = {}) {
+  const id = String(teamId);
+  const encodedId = encodeURIComponent(id);
+  const seasonYear = Number(season) || new Date().getFullYear();
+
+  const [teamInfoRes, schedRegRes, schedPostRes, statsRes] = await Promise.all([
+    fetchOptionalJson(`${BASE}/teams/${encodedId}`, 60000, { force }),
+    fetchJson(`${BASE}/teams/${encodedId}/schedule?season=${seasonYear}&seasontype=2`, 30000, { force }).catch(() => ({ events: [] })),
+    fetchOptionalJson(`${BASE}/teams/${encodedId}/schedule?season=${seasonYear}&seasontype=3`, 60000, { force }),
+    fetchOptionalJson(`${BASE}/teams/${encodedId}/statistics?season=${seasonYear}`, 60000, { force })
+  ]);
+
+  const rawTeam = teamInfoRes?.team || schedRegRes?.team || {};
+  const { logo, logoDark } = getLogoUrls(rawTeam);
+  const parentGroupId = String(rawTeam.groups?.parent?.id || '');
+  const division = parentGroupId === '80' ? 'FBS' : parentGroupId === '81' ? 'FCS' : 'D2/D3';
+
+  const team = {
+    id: String(rawTeam.id || id),
+    displayName: rawTeam.displayName || rawTeam.location || 'Team',
+    shortName: rawTeam.shortDisplayName || rawTeam.nickname || rawTeam.location || 'Team',
+    abbreviation: rawTeam.abbreviation || '',
+    color: rawTeam.color ? `#${String(rawTeam.color).replace(/^#/, '')}` : null,
+    alternateColor: rawTeam.alternateColor ? `#${String(rawTeam.alternateColor).replace(/^#/, '')}` : null,
+    logo,
+    logoDark,
+    division
+  };
+
+  let stats = null;
+  if (Array.isArray(statsRes?.results?.stats?.categories) && statsRes.results.stats.categories.length > 0) {
+    const { completedRegEvents, completedPostEvents } = buildSplitEventsFromRaw(schedRegRes, schedPostRes);
+    const { gameStatMaps, loadedCount } = await fetchTeamPostseasonGameStats(id, completedPostEvents, { force });
+    const splitContext = {
+      regularGames: completedRegEvents.length,
+      postseasonGames: completedPostEvents.length,
+      postseasonGameLabels: completedPostEvents.map((ev) => ev.headline || ev.shortName || 'Postseason Game'),
+      postGameStatMaps: gameStatMaps,
+      loadedPostGames: loadedCount
+    };
+    stats = normalizeTeamStatistics(statsRes, splitContext);
+  }
+
+  return {
+    team,
+    seasonYear,
+    stats
   };
 }
 
@@ -1450,8 +2074,26 @@ export async function getTeamPageData(teamId, { season = null, force = false } =
 
   mergedEvents.sort((a, b) => new Date(a.date).getTime() - new Date(b.date).getTime());
 
+  const completedEvents = mergedEvents.filter((e) => e.isPast);
+  const completedPostEvents = completedEvents.filter((e) => isPostseasonOrConfChampEvent(e));
+  const completedRegEvents = completedEvents.filter((e) => !isPostseasonOrConfChampEvent(e));
+
   const seasonSummary = computeSeasonSummary(id, mergedEvents);
-  const stats = normalizeTeamStatistics(statsRes);
+  const regularSeasonSummary = computeSeasonSummary(id, completedRegEvents);
+  const postseasonSummary = computeSeasonSummary(id, completedPostEvents);
+
+  let stats = null;
+  if (Array.isArray(statsRes?.results?.stats?.categories) && statsRes.results.stats.categories.length > 0) {
+    const { gameStatMaps, loadedCount } = await fetchTeamPostseasonGameStats(id, completedPostEvents, { force });
+    const splitContext = {
+      regularGames: completedRegEvents.length,
+      postseasonGames: completedPostEvents.length,
+      postseasonGameLabels: completedPostEvents.map((ev) => ev.headline || ev.shortName || 'Postseason Game'),
+      postGameStatMaps: gameStatMaps,
+      loadedPostGames: loadedCount
+    };
+    stats = normalizeTeamStatistics(statsRes, splitContext);
+  }
 
   return {
     team,
@@ -1459,6 +2101,8 @@ export async function getTeamPageData(teamId, { season = null, force = false } =
     currentSeasonYear,
     events: mergedEvents,
     seasonSummary,
+    regularSeasonSummary,
+    postseasonSummary,
     stats
   };
 }

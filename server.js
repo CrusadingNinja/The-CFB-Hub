@@ -11,7 +11,8 @@ const PORT = Number(process.env.PORT) || 3000;
 const PUBLIC_DIR = path.join(__dirname, 'public');
 const ALLOWED_HOSTS = {
   'site.api.espn.com': true,
-  'site.web.api.espn.com': true
+  'site.web.api.espn.com': true,
+  'sports.core.api.espn.com': true
 };
 const PPV_STREAMS_URL = 'https://api.ppv.st/api/streams';
 const PPV_CACHE_KEY = 'ppv:streams';
@@ -61,6 +62,9 @@ const cfpG6InFlight = new Map();
 const proxyCache = new Map();
 
 function getProxyTtlMs(targetUrl) {
+  if (targetUrl.indexOf('/statistics') !== -1) {
+    return 300000;
+  }
   if (
     targetUrl.indexOf('/standings') !== -1 ||
     targetUrl.indexOf('/rankings') !== -1 ||

@@ -76,9 +76,14 @@ const initialState = {
   teamSelectedSeason: null,
   teamScheduleFilter: 'all', // 'all' | 'past' | 'future'
   teamStatsCategory: 'all',  // 'all' | 'passing' | 'rushing' | 'receiving' | 'defensive' | 'miscellaneous' | 'special' | 'scoring'
+  teamStatsSplitMode: 'total', // 'total' | 'regPerGame' | 'post' | 'totalPerGame'
   teamPageData: null,
   teamPageLoading: false,
   teamPageError: null,
+  teamCompareId: null,
+  teamCompareData: null,
+  teamCompareLoading: false,
+  teamCompareError: null,
 
   // Watch / Multiview (ppv.st, tim-streams.com & strmfree.pk)
   watchSource: (() => {
